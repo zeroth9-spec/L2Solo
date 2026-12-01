@@ -162,8 +162,32 @@ async function expectFile(url, contentType, includes) {
         body: '{}',
         headers: { 'content-type': 'application/json' }
     });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_control_patch' }), {
+        body: '{"unknownKey":1}',
+        headers: { 'content-type': 'application/json' }
+    });
     await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_class_plan' }), {
         body: '{"classPlan":"bad"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_level_lock' }), {
+        body: '{"levelLock":"bad"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_combat_stance' }), {
+        body: '{"combatStance":"berserk"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_buff_mode' }), {
+        body: '{"buffMode":"hybrid"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_support_only' }), {
+        body: '{"supportOnly":"yes"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_spoil_first' }), {
+        body: '{"spoilFirst":1}',
         headers: { 'content-type': 'application/json' }
     });
 

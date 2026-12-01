@@ -155,7 +155,10 @@ button { cursor: pointer; }
 .has-app-shell .clan-order-item-results, .has-app-shell .clan-order-policy > div { background: var(--surface-strong); }
 .has-app-shell .clan-order-policy button.is-active { color: var(--bg); }
 .has-app-shell .clan-order-submit button { color: var(--bg); }
-.has-app-shell .clan-bot-class-select { background: var(--surface-strong); color: var(--text); border-color: var(--line); }
+.has-app-shell .clan-bot-class-select, .has-app-shell .clan-bot-select, .has-app-shell .clan-bot-level-input, .has-app-shell .clan-bot-control-clear { background: var(--surface-strong); color: var(--text); border-color: var(--line); }
+.has-app-shell .clan-bot-control-clear { color: var(--muted); }
+.has-app-shell .clan-bot-toggle-field { background: var(--surface-strong); border-color: var(--line-soft); color: var(--muted); }
+.has-app-shell .clan-bot-toggle-field.is-checked { border-color: var(--gold); color: var(--text); background: var(--accent-bg); }
 .has-app-shell .clan-bot-control-badge { background: var(--surface-strong); border-color: var(--line-soft); color: var(--muted); }
 /* A focused workspace above the clan directory, with its own scroll and focus. */
 .clan-manager-dialog { width: min(1080px, calc(100vw - 48px)); max-width: none; height: min(860px, calc(100dvh - 48px)); max-height: none; margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 18px; color: var(--text); background: var(--surface); box-shadow: 0 28px 100px #0006; overflow: hidden; }

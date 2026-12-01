@@ -1691,6 +1691,26 @@ function clanBotControlErrorMessage(code, fallback = 'Could not update bot setti
     return fallback || 'Could not update bot settings';
 }
 
+function parseClanBotLevelLockInput(member, rawValue) {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) {
+        return { ok: true, value: null };
+    }
+    if (!/^\d+$/.test(trimmed)) {
+        return { ok: false, code: 'invalid_level_lock' };
+    }
+    const parsed = Number(trimmed);
+    const min = Math.max(1, Number(member?.minLevelLock || member?.level || 1));
+    const max = Math.max(min, Number(member?.maxLevelLock || 78));
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > max) {
+        return { ok: false, code: 'invalid_level_lock' };
+    }
+    if (parsed < min) {
+        return { ok: false, code: 'level_lock_below_current' };
+    }
+    return { ok: true, value: parsed };
+}
+
 function clanBotControlMarkup(member) {
     const botId = Number(member?.id || 0);
     const controlState = state.clanBotControlState?.[botId] || null;
@@ -1707,12 +1727,67 @@ function clanBotControlMarkup(member) {
     const classPlanControl = editable
         ? `<label class="clan-bot-control-field"><span class="clan-bot-control-label">Class path</span><select class="clan-bot-class-select" data-clan-bot-class-plan="${escapeHtml(botId)}" aria-label="${text(`Class path for ${member.name}`)}"${saving ? ' disabled' : ''}><option value=""${selectedPlan === null ? ' selected' : ''}>Auto</option>${branchOptions}</select></label>`
         : `<div class="clan-bot-control-field"><span class="clan-bot-control-label">Class path</span><span class="clan-bot-control-badge is-locked" title="${text('Class branch is locked after the 2nd class transfer')}">${text(member.className, 'Current branch')} · Locked</span></div>`;
+
+    const minLevelLock = Math.max(1, Number(member?.minLevelLock || member?.level || 1));
+    const maxLevelLock = Math.max(minLevelLock, Number(member?.maxLevelLock || 78));
+    const rawLevelLock = member?.levelLock;
+    const levelLock = rawLevelLock === null || rawLevelLock === undefined || rawLevelLock === '' ? null : Number(rawLevelLock);
+    const levelLockValue = Number.isInteger(levelLock) && levelLock > 0 ? String(levelLock) : '';
+    const levelClearButton = levelLockValue
+        ? `<button class="clan-bot-control-clear" type="button" data-clan-bot-level-lock-clear="${escapeHtml(botId)}" title="Remove level cap" aria-label="${text(`Remove level cap for ${member.name}`)}"${saving ? ' disabled' : ''}>×</button>`
+        : '';
+    const levelLockSlot = `<div class="clan-bot-control-slot clan-bot-control-level-lock"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Level cap</span><input class="clan-bot-level-input" type="number" inputmode="numeric" min="${escapeHtml(minLevelLock)}" max="${escapeHtml(maxLevelLock)}" step="1" placeholder="None" value="${escapeHtml(levelLockValue)}" data-clan-bot-level-lock="${escapeHtml(botId)}" aria-label="${text(`Level cap for ${member.name}`)}"${saving ? ' disabled' : ''}></label>${levelClearButton}</div>`;
+
+    const stanceOptionsList = Array.isArray(state.clanDetail?.botControlOptions?.combatStances)
+        ? state.clanDetail.botControlOptions.combatStances
+        : ['balanced', 'aggressive', 'defensive', 'ranged'];
+    const currentStance = member?.combatStance && stanceOptionsList.includes(member.combatStance)
+        ? member.combatStance
+        : 'balanced';
+    const stanceOptions = stanceOptionsList.map((stance) => {
+        const optionValue = stance === 'balanced' ? '' : stance;
+        const selected = currentStance === stance ? ' selected' : '';
+        return `<option value="${escapeHtml(optionValue)}"${selected}>${text(uiLabel('combatStance', stance))}</option>`;
+    }).join('');
+    const stanceSlot = `<div class="clan-bot-control-slot clan-bot-control-stance"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Stance</span><select class="clan-bot-select clan-bot-stance-select" data-clan-bot-combat-stance="${escapeHtml(botId)}" aria-label="${text(`Combat stance for ${member.name}`)}"${saving ? ' disabled' : ''}>${stanceOptions}</select></label></div>`;
+
+    const buffModesList = Array.isArray(state.clanDetail?.botControlOptions?.buffModes)
+        ? state.clanDetail.botControlOptions.buffModes
+        : ['auto', 'physical', 'magic', 'minimal'];
+    const currentBuffMode = member?.buffMode && buffModesList.includes(member.buffMode)
+        ? member.buffMode
+        : 'auto';
+    const supportOnly = member?.supportOnly === true;
+    const spoilFirst = member?.spoilFirst === true;
+    const showSupportControls = member?.role === 'healer'
+        || member?.role === 'buffer'
+        || currentBuffMode !== 'auto'
+        || supportOnly;
+    const showSpoilerControl = member?.role === 'spoiler'
+        || [53, 54, 55, 117].includes(Number(member?.classId))
+        || spoilFirst;
+
+    const buffOptions = buffModesList.map((mode) => {
+        const optionValue = mode === 'auto' ? '' : mode;
+        const selected = currentBuffMode === mode ? ' selected' : '';
+        return `<option value="${escapeHtml(optionValue)}"${selected}>${text(uiLabel('buffMode', mode))}</option>`;
+    }).join('');
+    const supportControls = showSupportControls
+        ? `<div class="clan-bot-control-slot clan-bot-control-buff-mode"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Buffs</span><select class="clan-bot-select clan-bot-buff-select" data-clan-bot-buff-mode="${escapeHtml(botId)}" aria-label="${text(`Buff mode for ${member.name}`)}"${saving ? ' disabled' : ''}>${buffOptions}</select></label></div><div class="clan-bot-control-slot clan-bot-control-toggle clan-bot-control-support-only"><label class="clan-bot-toggle-field${supportOnly ? ' is-checked' : ''}" title="${text('Focus on healing and buffs; avoid offensive skills')}"><input class="clan-bot-checkbox" type="checkbox" data-clan-bot-support-only="${escapeHtml(botId)}" aria-label="${text(`Support only for ${member.name}`)}"${supportOnly ? ' checked' : ''}${saving ? ' disabled' : ''}><span class="clan-bot-toggle-label">Support only</span></label></div>`
+        : '';
+
+    const spoilerControl = showSpoilerControl
+        ? `<div class="clan-bot-control-slot clan-bot-control-toggle clan-bot-control-spoil-first"><label class="clan-bot-toggle-field${spoilFirst ? ' is-checked' : ''}" title="${text('Prioritize Spoil before regular combat attacks')}"><input class="clan-bot-checkbox" type="checkbox" data-clan-bot-spoil-first="${escapeHtml(botId)}" aria-label="${text(`Spoil first for ${member.name}`)}"${spoilFirst ? ' checked' : ''}${saving ? ' disabled' : ''}><span class="clan-bot-toggle-label">Spoil first</span></label></div>`
+        : '';
+
     const statusMarkup = saving
         ? '<span class="clan-bot-control-status is-saving" role="status">Saving…</span>'
         : controlState?.message
             ? `<span class="clan-bot-control-status ${controlState.status === 'error' ? 'is-error' : 'is-success'}" role="${controlState.status === 'error' ? 'alert' : 'status'}">${text(controlState.message)}</span>`
             : '';
-    return `<div class="clan-bot-controls" data-clan-bot-controls="${escapeHtml(botId)}" role="group" aria-label="${text(`Bot controls for ${member.name}`)}"><div class="clan-bot-control-slot clan-bot-control-class-plan">${classPlanControl}${statusMarkup}</div></div>`;
+    const statusSlot = statusMarkup ? `<div class="clan-bot-control-slot clan-bot-control-status-slot">${statusMarkup}</div>` : '';
+
+    return `<div class="clan-bot-controls" data-clan-bot-controls="${escapeHtml(botId)}" role="group" aria-label="${text(`Bot controls for ${member.name}`)}"><div class="clan-bot-control-slot clan-bot-control-class-plan">${classPlanControl}</div>${levelLockSlot}${stanceSlot}${supportControls}${spoilerControl}${statusSlot}</div>`;
 }
 
 function clanMemberRowMarkup(member, { playerManaged = false, includeLeaderCrown = true } = {}) {
@@ -1741,10 +1816,17 @@ function applyClanBotControlResult(clanId, botId, result) {
         if (!member || Number(member.id) !== id) return member;
         return {
             ...member,
-            classPlan: result.classPlan ?? null,
+            classPlan: Object.hasOwn(result, 'classPlan') ? (result.classPlan ?? null) : member.classPlan,
             classPlanEditable: typeof result.classPlanEditable === 'boolean' ? result.classPlanEditable : member.classPlanEditable,
             role: result.role || member.role,
-            availableBranches: Array.isArray(result.availableBranches) ? result.availableBranches : member.availableBranches
+            availableBranches: Array.isArray(result.availableBranches) ? result.availableBranches : member.availableBranches,
+            levelLock: Object.hasOwn(result, 'levelLock') ? (result.levelLock ?? null) : member.levelLock,
+            minLevelLock: Number.isInteger(Number(result.minLevelLock)) ? Number(result.minLevelLock) : member.minLevelLock,
+            maxLevelLock: Number.isInteger(Number(result.maxLevelLock)) ? Number(result.maxLevelLock) : member.maxLevelLock,
+            combatStance: Object.hasOwn(result, 'combatStance') ? (result.combatStance ?? null) : member.combatStance,
+            buffMode: Object.hasOwn(result, 'buffMode') ? (result.buffMode ?? null) : member.buffMode,
+            supportOnly: typeof result.supportOnly === 'boolean' ? result.supportOnly : member.supportOnly,
+            spoilFirst: typeof result.spoilFirst === 'boolean' ? result.spoilFirst : member.spoilFirst
         };
     };
     if (Array.isArray(detail.members)) detail.members = detail.members.map(patchMember);
@@ -1756,13 +1838,19 @@ function applyClanBotControlResult(clanId, botId, result) {
     }
 }
 
-async function updateClanBotSettings(botId, rawClassPlan) {
+async function updateClanBotSettings(botId, patchInput) {
     const clanId = Number(state.clanDetail?.clan?.id || 0);
     const id = Number(botId);
     if (!clanId || !id || state.clanBotControlState?.[id]?.saving) return;
-    const classPlan = rawClassPlan === '' || rawClassPlan === null || rawClassPlan === undefined
-        ? null
-        : Number(rawClassPlan);
+    const patch = patchInput && typeof patchInput === 'object' && !Array.isArray(patchInput)
+        ? { ...patchInput }
+        : {
+            classPlan: patchInput === '' || patchInput === null || patchInput === undefined
+                ? null
+                : Number(patchInput)
+        };
+    const patchKeys = Object.keys(patch);
+    if (!patchKeys.length) return;
     state.clanRequest += 1;
     if (state.clanBotControlTimers?.[id]) {
         window?.clearTimeout?.(state.clanBotControlTimers[id]);
@@ -1778,7 +1866,7 @@ async function updateClanBotSettings(botId, rawClassPlan) {
         const response = await fetch(`/observer/api/clan/${encodeURIComponent(clanId)}/bots/${encodeURIComponent(id)}/settings`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ classPlan })
+            body: JSON.stringify(patch)
         });
         let result;
         try {
@@ -1795,12 +1883,18 @@ async function updateClanBotSettings(botId, rawClassPlan) {
         }
         state.clanRequest += 1;
         applyClanBotControlResult(clanId, id, result);
+        let savedMessage = 'Saved';
+        if (patchKeys.length === 1 && Object.hasOwn(patch, 'classPlan') && result.classPlan === null) {
+            savedMessage = 'Auto';
+        } else if (patchKeys.length === 1 && Object.hasOwn(patch, 'levelLock') && result.levelLock === null) {
+            savedMessage = 'Cap cleared';
+        }
         state.clanBotControlState = {
             ...(state.clanBotControlState || {}),
             [id]: {
                 saving: false,
                 status: 'success',
-                message: result.classPlan === null ? 'Auto' : 'Saved',
+                message: savedMessage,
                 requestSeq
             }
         };
@@ -1832,6 +1926,45 @@ async function updateClanBotSettings(botId, rawClassPlan) {
         };
         renderClanDetail();
     }
+}
+
+async function updateClanBotLevelLock(botId, rawValue) {
+    const id = Number(botId);
+    if (!id) return;
+    const member = (state.clanDetail?.members || []).find((entry) => Number(entry?.id) === id)
+        || (state.clanDetail?.bots || []).find((entry) => Number(entry?.id) === id);
+    const parsed = parseClanBotLevelLockInput(member, rawValue);
+    if (!parsed.ok) {
+        if (state.clanBotControlTimers?.[id]) {
+            window?.clearTimeout?.(state.clanBotControlTimers[id]);
+            delete state.clanBotControlTimers[id];
+        }
+        const requestSeq = (state.clanBotControlState?.[id]?.requestSeq || 0) + 1;
+        state.clanBotControlState = {
+            ...(state.clanBotControlState || {}),
+            [id]: {
+                saving: false,
+                status: 'error',
+                message: clanBotControlErrorMessage(parsed.code),
+                requestSeq
+            }
+        };
+        renderClanDetail();
+        return;
+    }
+    const currentLock = member?.levelLock === null || member?.levelLock === undefined || member?.levelLock === ''
+        ? null
+        : Number(member.levelLock);
+    if (parsed.value === currentLock) {
+        if (state.clanBotControlState?.[id]?.status === 'error') {
+            const next = { ...(state.clanBotControlState || {}) };
+            delete next[id];
+            state.clanBotControlState = next;
+            renderClanDetail();
+        }
+        return;
+    }
+    return updateClanBotSettings(id, { levelLock: parsed.value });
 }
 
 async function loadClanDetail(id, { updateRoute = true } = {}) {
@@ -4070,6 +4203,11 @@ els.clansModal?.addEventListener('click', (event) => {
         removeClanCrest();
         return;
     }
+    const levelLockClear = event.target.closest('[data-clan-bot-level-lock-clear]');
+    if (levelLockClear) {
+        updateClanBotSettings(levelLockClear.dataset.clanBotLevelLockClear, { levelLock: null });
+        return;
+    }
     const member = event.target.closest('[data-clan-member-id]');
     if (member) {
         closeClanManager();
@@ -4101,7 +4239,42 @@ els.clansModal?.addEventListener('submit', (event) => {
 els.clansModal?.addEventListener('change', (event) => {
     const botClassSelect = event.target.closest('[data-clan-bot-class-plan]');
     if (botClassSelect) {
-        updateClanBotSettings(botClassSelect.dataset.clanBotClassPlan, botClassSelect.value);
+        updateClanBotSettings(botClassSelect.dataset.clanBotClassPlan, {
+            classPlan: botClassSelect.value === '' ? null : Number(botClassSelect.value)
+        });
+        return;
+    }
+    const botLevelInput = event.target.closest('[data-clan-bot-level-lock]');
+    if (botLevelInput) {
+        updateClanBotLevelLock(botLevelInput.dataset.clanBotLevelLock, botLevelInput.value);
+        return;
+    }
+    const botStanceSelect = event.target.closest('[data-clan-bot-combat-stance]');
+    if (botStanceSelect) {
+        updateClanBotSettings(botStanceSelect.dataset.clanBotCombatStance, {
+            combatStance: botStanceSelect.value || null
+        });
+        return;
+    }
+    const botBuffSelect = event.target.closest('[data-clan-bot-buff-mode]');
+    if (botBuffSelect) {
+        updateClanBotSettings(botBuffSelect.dataset.clanBotBuffMode, {
+            buffMode: botBuffSelect.value || null
+        });
+        return;
+    }
+    const botSupportOnly = event.target.closest('[data-clan-bot-support-only]');
+    if (botSupportOnly) {
+        updateClanBotSettings(botSupportOnly.dataset.clanBotSupportOnly, {
+            supportOnly: Boolean(botSupportOnly.checked)
+        });
+        return;
+    }
+    const botSpoilFirst = event.target.closest('[data-clan-bot-spoil-first]');
+    if (botSpoilFirst) {
+        updateClanBotSettings(botSpoilFirst.dataset.clanBotSpoilFirst, {
+            spoilFirst: Boolean(botSpoilFirst.checked)
+        });
         return;
     }
     const input = event.target.closest('[data-clan-crest-file]');
@@ -4121,6 +4294,13 @@ els.clansModal?.addEventListener('change', (event) => {
         if (summary) summary.textContent = `${selected} selected`;
         const status = els.clansModal.querySelector('.clan-order-submit span');
         if (status) { status.textContent = selected < minimum ? `Select at least ${minimum} bot executors` : 'Ready to save'; status.classList.toggle('is-error', selected < minimum); }
+    }
+});
+
+els.clansModal?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target.matches('[data-clan-bot-level-lock]')) {
+        event.preventDefault();
+        event.target.blur();
     }
 });
 

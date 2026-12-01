@@ -125,8 +125,26 @@
             invalid_class_plan: 'Choose a valid class branch or Auto',
             unreachable_class_plan: 'This class branch is not reachable from the bot’s current class',
             class_branch_locked: 'Class branch is locked after the 2nd class transfer',
+            invalid_level_lock: 'Enter a whole level within the allowed cap, or leave blank to unlock',
+            level_lock_below_current: 'Level cap cannot be lower than the bot’s current level',
+            invalid_combat_stance: 'Choose a valid combat stance',
+            invalid_buff_mode: 'Choose a valid buff mode',
+            invalid_support_only: 'Support-only setting must be on or off',
+            invalid_spoil_first: 'Spoil-first setting must be on or off',
             stale_snapshot: 'Bot state changed while saving. Try again',
             stale_revision: 'Bot state changed while saving. Try again'
+        }),
+        combatStance: Object.freeze({
+            balanced: 'Balanced',
+            aggressive: 'Aggressive',
+            defensive: 'Defensive',
+            ranged: 'Ranged'
+        }),
+        buffMode: Object.freeze({
+            auto: 'Auto',
+            physical: 'Physical',
+            magic: 'Magic',
+            minimal: 'Minimal'
         })
     });
 
