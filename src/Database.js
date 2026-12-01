@@ -12247,6 +12247,18 @@ const Database = {
                     const validation = ClanBotControlPolicy.validateBooleanFlag(patch.spoilFirst, 'invalid_spoil_first');
                     if (!validation.ok) return { ok: false, code: validation.code };
                     normalizedPatch.spoilFirst = validation.value;
+                } else if (key === 'directive') {
+                    const validation = ClanBotControlPolicy.validateDirective(patch.directive);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.directive = validation.value;
+                } else if (key === 'assignedSpotId') {
+                    const validation = ClanBotControlPolicy.validateAssignedSpotId(patch.assignedSpotId);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.assignedSpotId = validation.value;
+                } else if (key === 'standbyTown') {
+                    const validation = ClanBotControlPolicy.validateStandbyTown(patch.standbyTown);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.standbyTown = validation.value;
                 }
             }
 
@@ -12254,19 +12266,25 @@ const Database = {
             const prevControl = (stats.clanControl && typeof stats.clanControl === 'object' && !Array.isArray(stats.clanControl))
                 ? stats.clanControl
                 : {};
+            const reconciled = ClanBotControlPolicy.reconcileDirectivePatch(prevControl, normalizedPatch, patchValidation.keys);
+            if (!reconciled.ok) return { ok: false, code: reconciled.code };
+            const finalPatch = reconciled.patch;
             const previousClassPlan = prevControl.classPlan ?? null;
             const changedKeys = [];
-            for (const [key, nextVal] of Object.entries(normalizedPatch)) {
+            for (const [key, nextVal] of Object.entries(finalPatch)) {
                 const prevVal = (key === 'supportOnly' || key === 'spoilFirst')
                     ? Boolean(prevControl[key])
-                    : (prevControl[key] ?? null);
+                    : key === 'directive'
+                        ? (prevControl.directive ?? 'auto')
+                        : (prevControl[key] ?? null);
                 if (prevVal !== nextVal) {
                     changedKeys.push(key);
                 }
             }
             const classPlanChanged = changedKeys.includes('classPlan');
+            const directiveChanged = changedKeys.some((key) => key === 'directive' || key === 'assignedSpotId' || key === 'standbyTown');
             const changed = changedKeys.length > 0;
-            stats.clanControl = { ...prevControl, ...normalizedPatch };
+            stats.clanControl = { ...prevControl, ...finalPatch };
 
             const BotRoles = require('./GameServer/Bot/AI/BotRoles');
             const nextRole = BotRoles.inferRole({
@@ -12288,16 +12306,26 @@ const Database = {
                 delete stats.equipmentPlan;
                 equipmentPlanCleared = true;
             }
+            const summary = ClanBotControlPolicy.normalizeControlSummary(stats.clanControl);
+            if (directiveChanged && summary.directive !== 'standby_town' && stats.standbyTownHold) {
+                delete stats.standbyTownHold;
+            }
 
             const { body } = SavedStats.split(stats);
             const expectedRevision = Math.max(0, Number(life.simulationRevision || 0));
+            const updatedAt = now();
+            const wakeDueSql = directiveChanged && life.phase === 'cold'
+                ? 'CASE WHEN nextResolveAt IS NULL OR nextResolveAt > ? THEN ? ELSE nextResolveAt END'
+                : 'nextResolveAt';
+            const updateParams = directiveChanged && life.phase === 'cold'
+                ? [JSON.stringify(body), updatedAt, updatedAt, updatedAt, id, expectedRevision]
+                : [JSON.stringify(body), updatedAt, id, expectedRevision];
             const written = one(`UPDATE bot_life_state
-                SET statsJson = ?, simulationRevision = simulationRevision + 1, updatedAt = ?
+                SET statsJson = ?, nextResolveAt = ${wakeDueSql}, simulationRevision = simulationRevision + 1, updatedAt = ?
                 WHERE characterId = ? AND simulationRevision = ?
-                RETURNING *`, [JSON.stringify(body), now(), id, expectedRevision]);
+                RETURNING *`, updateParams);
             if (!written) return { ok: false, code: 'stale_snapshot' };
 
-            const summary = ClanBotControlPolicy.normalizeControlSummary(stats.clanControl);
             return {
                 ok: true,
                 clanId: clan,

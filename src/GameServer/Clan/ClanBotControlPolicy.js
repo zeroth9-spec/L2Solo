@@ -1,22 +1,71 @@
 'use strict';
 
+const { isMainThread } = require('node:worker_threads');
+
 const CONTROL_PATCH_KEYS = Object.freeze([
     'classPlan',
     'levelLock',
     'combatStance',
     'buffMode',
     'supportOnly',
-    'spoilFirst'
+    'spoilFirst',
+    'directive',
+    'assignedSpotId',
+    'standbyTown'
 ]);
 const COMBAT_STANCES = Object.freeze(['balanced', 'aggressive', 'defensive', 'ranged']);
 const BUFF_MODES = Object.freeze(['auto', 'physical', 'magic', 'minimal']);
+const DIRECTIVES = Object.freeze(['auto', 'farm_spot', 'earn_adena', 'standby_town']);
+const STANDBY_RESOLVE_MS = 300000;
 
 const CONTROL_PATCH_KEY_SET = new Set(CONTROL_PATCH_KEYS);
 const COMBAT_STANCE_SET = new Set(COMBAT_STANCES);
 const BUFF_MODE_SET = new Set(BUFF_MODES);
+const DIRECTIVE_SET = new Set(DIRECTIVES);
 
 function ProgressionCap() {
     return invoke('GameServer/Progression/ProgressionCap');
+}
+
+function TownRespawn() {
+    return invoke('GameServer/World/TownRespawn');
+}
+
+function Karma() {
+    return invoke('GameServer/Karma');
+}
+
+function listStandbyTowns() {
+    const towns = Object.values(TownRespawn().towns || {});
+    return towns
+        .map((town) => town.name)
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b));
+}
+
+function findStandbyTownRecord(value, { allowKey = false } = {}) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return null;
+    const towns = TownRespawn().towns || {};
+    if (allowKey && towns[trimmed]) {
+        return { ...towns[trimmed] };
+    }
+    for (const town of Object.values(towns)) {
+        if (String(town?.name || '').trim().toLowerCase() === trimmed) {
+            return { ...town };
+        }
+    }
+    return null;
+}
+
+function resolveSpotById(spotId, spots = null) {
+    const id = typeof spotId === 'string' ? spotId.trim() : '';
+    if (!id) return null;
+    if (Array.isArray(spots)) {
+        return invoke('GameServer/Bot/AI/SpotIndex').spotById(spots, id) || null;
+    }
+    return invoke('GameServer/Bot/Population/SpotProfiles').findById(id) || null;
 }
 
 function validatePatchStructure(patch) {
@@ -88,6 +137,90 @@ function validateBooleanFlag(value, errorCode) {
         return { ok: false, code: errorCode };
     }
     return { ok: true, value };
+}
+
+function normalizeDirective(value) {
+    if (typeof value !== 'string') return 'auto';
+    const normalized = value.trim().toLowerCase();
+    return DIRECTIVE_SET.has(normalized) ? normalized : 'auto';
+}
+
+function validateDirective(value) {
+    if (value === null) {
+        return { ok: true, value: 'auto' };
+    }
+    if (typeof value !== 'string') {
+        return { ok: false, code: 'invalid_directive' };
+    }
+    const normalized = value.trim().toLowerCase();
+    if (!DIRECTIVE_SET.has(normalized)) {
+        return { ok: false, code: 'invalid_directive' };
+    }
+    return { ok: true, value: normalized };
+}
+
+function validateAssignedSpotId(value, spots = null) {
+    if (value === null) {
+        return { ok: true, value: null };
+    }
+    if (typeof value !== 'string') {
+        return { ok: false, code: 'invalid_assigned_spot' };
+    }
+    const id = value.trim();
+    if (!id) {
+        return { ok: false, code: 'invalid_assigned_spot' };
+    }
+    const spot = resolveSpotById(id, spots);
+    if (!spot) {
+        return { ok: false, code: 'invalid_assigned_spot' };
+    }
+    if (spot.raidBoss === true) {
+        return { ok: false, code: 'raid_spot_not_allowed' };
+    }
+    return { ok: true, value: String(spot.id) };
+}
+
+function validateStandbyTown(value) {
+    if (value === null) {
+        return { ok: true, value: null };
+    }
+    if (typeof value !== 'string') {
+        return { ok: false, code: 'invalid_standby_town' };
+    }
+    const town = findStandbyTownRecord(value);
+    if (!town) {
+        return { ok: false, code: 'invalid_standby_town' };
+    }
+    return { ok: true, value: town.name };
+}
+
+function reconcileDirectivePatch(prevControl = {}, normalizedPatch = {}, patchKeys = [], spots = null) {
+    const patch = { ...normalizedPatch };
+    const prevDirective = normalizeDirective(prevControl?.directive);
+    const prevAssignedSpotId = typeof prevControl?.assignedSpotId === 'string' && prevControl.assignedSpotId.trim()
+        ? prevControl.assignedSpotId.trim()
+        : null;
+    const hasDirective = patchKeys.includes('directive');
+    const hasAssignedSpot = patchKeys.includes('assignedSpotId');
+
+    if (hasAssignedSpot && patch.assignedSpotId === null && !hasDirective && prevDirective === 'farm_spot') {
+        patch.directive = 'auto';
+    }
+
+    const nextDirective = Object.hasOwn(patch, 'directive') ? patch.directive : prevDirective;
+    const nextAssignedSpotId = hasAssignedSpot ? patch.assignedSpotId : prevAssignedSpotId;
+    if (nextDirective === 'farm_spot') {
+        if (!nextAssignedSpotId) {
+            return { ok: false, code: 'assigned_spot_required' };
+        }
+        if (!hasAssignedSpot) {
+            const existingValidation = validateAssignedSpotId(nextAssignedSpotId, spots);
+            if (!existingValidation.ok) {
+                return { ok: false, code: 'assigned_spot_required' };
+            }
+        }
+    }
+    return { ok: true, patch };
 }
 
 function isPlainObject(value) {
@@ -209,28 +342,224 @@ function normalizeControlSummary(raw) {
     const rawBuffMode = typeof control.buffMode === 'string'
         ? control.buffMode.trim().toLowerCase()
         : null;
+    const assignedSpotId = typeof control.assignedSpotId === 'string' && control.assignedSpotId.trim()
+        ? control.assignedSpotId.trim()
+        : null;
+    const standbyTown = findStandbyTownRecord(control.standbyTown)?.name || null;
     return {
         classPlan: control.classPlan ?? null,
         levelLock: control.levelLock ?? null,
         combatStance: rawStance && COMBAT_STANCE_SET.has(rawStance) ? rawStance : null,
         buffMode: rawBuffMode && BUFF_MODE_SET.has(rawBuffMode) ? rawBuffMode : null,
         supportOnly: control.supportOnly === true,
-        spoilFirst: control.spoilFirst === true
+        spoilFirst: control.spoilFirst === true,
+        directive: normalizeDirective(control.directive),
+        assignedSpotId,
+        standbyTown
     };
+}
+
+function effectiveDirectivePolicy(subject, actorOverride = null) {
+    const control = effectiveControl(subject, actorOverride);
+    if (!control) {
+        return {
+            active: false,
+            directive: 'auto',
+            assignedSpotId: null,
+            standbyTown: null
+        };
+    }
+    const directive = normalizeDirective(control.directive);
+    const assignedSpotId = typeof control.assignedSpotId === 'string' && control.assignedSpotId.trim()
+        ? control.assignedSpotId.trim()
+        : null;
+    const standbyTown = findStandbyTownRecord(control.standbyTown)?.name || null;
+    return {
+        active: true,
+        directive,
+        assignedSpotId,
+        standbyTown
+    };
+}
+
+function directiveCacheKey(subject, actorOverride = null) {
+    const policy = effectiveDirectivePolicy(subject, actorOverride);
+    return `${policy.active ? 1 : 0}|${policy.directive}|${policy.assignedSpotId ?? ''}|${policy.standbyTown ?? ''}`;
+}
+
+function hasActiveClanEquipmentPlan(plan) {
+    if (!plan || typeof plan !== 'object') return false;
+    const isClanGoal = Number(plan.clanGoal?.clanId || 0) > 0 || Number(plan.clanGoal?.orderId || 0) > 0;
+    if (!isClanGoal) return false;
+    const status = String(plan.status || '').trim().toLowerCase();
+    return !['complete', 'completed', 'cancelled', 'abandoned'].includes(status);
+}
+
+function hasHigherPriorityDuty(subject, actorOverride = null, timestamp = Date.now()) {
+    const ctx = extractContext(subject, actorOverride);
+    if (!ctx) return false;
+    const { session, state } = ctx;
+    if (session) {
+        if (session.partyCompanion === true
+            || Boolean(session.followPlayerSession)
+            || session.clanCommandParty?.active === true
+            || Boolean(session.clanAllianceQuest)
+            || Boolean(session.hotBackgroundPartyId)
+            || Boolean(session.clanHallVisit)
+            || Boolean(session.supplyErrandPhase)
+            || Boolean(session.tradeMeetingPresence)) {
+            return true;
+        }
+    }
+    const stats = state?.stats || null;
+    if (state?.party?.partyId || state?.partyId) return true;
+    if (stats?.clanPartyObjective?.status === 'open' && Boolean(stats.clanPartyObjective.clanGoalKey)) return true;
+    if (hasActiveClanEquipmentPlan(stats?.equipmentPlan)) return true;
+    if (stats?.clanAllianceQuest || stats?.tradeMeeting || stats?.supplyErrand || stats?.clanHallVisit) return true;
+    if (stats?.raidSupplyPreparation?.id && Number(stats.raidSupplyPreparation.expiresAt || 0) > timestamp) return true;
+    return false;
+}
+
+function hasKarmaRestriction(subject, actorOverride = null) {
+    const ctx = extractContext(subject, actorOverride);
+    if (!ctx) return false;
+    const karma = Number(ctx.actor?.fetchKarma?.() ?? ctx.state?.stats?.karma ?? 0);
+    return Karma().closesTowns(karma);
+}
+
+function effectiveAssignedSpot(subject, spots = null, actorOverride = null, timestamp = Date.now()) {
+    const policy = effectiveDirectivePolicy(subject, actorOverride);
+    if (!policy.active || policy.directive !== 'farm_spot' || !policy.assignedSpotId) {
+        return null;
+    }
+    if (hasHigherPriorityDuty(subject, actorOverride, timestamp) || hasKarmaRestriction(subject, actorOverride)) {
+        return null;
+    }
+    const spot = resolveSpotById(policy.assignedSpotId, spots);
+    if (!spot || spot.raidBoss === true) return null;
+    return spot;
+}
+
+function isEarnAdenaDirective(subject, actorOverride = null, timestamp = Date.now()) {
+    const policy = effectiveDirectivePolicy(subject, actorOverride);
+    return policy.active
+        && policy.directive === 'earn_adena'
+        && !hasHigherPriorityDuty(subject, actorOverride, timestamp)
+        && !hasKarmaRestriction(subject, actorOverride);
+}
+
+function isStandbyTownDirective(subject, actorOverride = null, timestamp = Date.now()) {
+    const policy = effectiveDirectivePolicy(subject, actorOverride);
+    return policy.active
+        && policy.directive === 'standby_town'
+        && !hasHigherPriorityDuty(subject, actorOverride, timestamp);
+}
+
+function coordinatesOf(actor, state) {
+    const locX = Number(actor?.fetchLocX?.() ?? state?.loc?.locX);
+    const locY = Number(actor?.fetchLocY?.() ?? state?.loc?.locY);
+    const locZ = Number(actor?.fetchLocZ?.() ?? state?.loc?.locZ ?? 0);
+    if (!Number.isFinite(locX) || !Number.isFinite(locY)) return null;
+    return { locX, locY, locZ: Number.isFinite(locZ) ? locZ : 0 };
+}
+
+function resolveStandbyTown(subject, options = {}, actorOverride = null) {
+    const ctx = extractContext(subject, actorOverride) || {};
+    const { actor, state } = ctx;
+    const towns = TownRespawn().towns || {};
+    if (hasKarmaRestriction(subject, actorOverride)) {
+        return { ...towns.floran_village };
+    }
+    const policy = effectiveDirectivePolicy(subject, actorOverride);
+    if (policy.standbyTown) {
+        const explicit = findStandbyTownRecord(policy.standbyTown);
+        if (explicit) return explicit;
+    }
+    let clanHallTown = options.clanHallTown || null;
+    if (!clanHallTown && isMainThread) {
+        const clanId = Number(actor?.fetchClanId?.() ?? state?.stats?.clanId ?? state?.clanId ?? 0);
+        if (clanId > 0) {
+            try {
+                clanHallTown = invoke('GameServer/ClanHall/Runtime').owned(clanId)?.town || null;
+            } catch (_) {
+                clanHallTown = null;
+            }
+        }
+    }
+    if (clanHallTown) {
+        const hallTown = findStandbyTownRecord(clanHallTown, { allowKey: true });
+        if (hallTown) return hallTown;
+    }
+    const point = coordinatesOf(actor, state);
+    if (point) {
+        const closest = TownRespawn().getClosestTown(point.locX, point.locY, point.locZ);
+        if (closest) {
+            const safe = towns[closest.respawnTown] || closest;
+            return { ...safe };
+        }
+    }
+    const home = findStandbyTownRecord(state?.homeRegion, { allowKey: true });
+    if (home) return home;
+    return { ...towns.giran_town };
+}
+
+function isAtStandbyTown(subject, targetTown, actorOverride = null) {
+    if (!targetTown) return false;
+    const ctx = extractContext(subject, actorOverride) || {};
+    const { actor, state } = ctx;
+    if (actor && isMainThread) {
+        try {
+            const here = invoke('GameServer/Bot/AI/TownTransitPolicy').townAt(actor);
+            if (here && here === targetTown.name) return true;
+        } catch (_) {
+            // Fall through to coordinate proximity check.
+        }
+    }
+    const point = coordinatesOf(actor, state);
+    if (!point) return false;
+    if (Math.hypot(point.locX - Number(targetTown.locX), point.locY - Number(targetTown.locY)) <= 2500) {
+        return true;
+    }
+    if (state?.loc) {
+        try {
+            const plan = invoke('GameServer/Bot/Population/ColdTrip').townPlan(state, targetTown);
+            if (plan?.here === true) return true;
+        } catch (_) {
+            // Ignore if ColdTrip cannot evaluate.
+        }
+    }
+    return false;
 }
 
 module.exports = {
     CONTROL_PATCH_KEYS,
     COMBAT_STANCES,
     BUFF_MODES,
+    DIRECTIVES,
+    STANDBY_RESOLVE_MS,
+    listStandbyTowns,
+    findStandbyTownRecord,
     validatePatchStructure,
     validateLevelLock,
     validateCombatStance,
     validateBuffMode,
     validateBooleanFlag,
+    validateDirective,
+    validateAssignedSpotId,
+    validateStandbyTown,
+    reconcileDirectivePatch,
     effectiveControl,
     effectiveLevelLock,
     effectiveLevelCap,
     effectiveCombatPolicy,
+    effectiveDirectivePolicy,
+    directiveCacheKey,
+    hasHigherPriorityDuty,
+    hasKarmaRestriction,
+    effectiveAssignedSpot,
+    isEarnAdenaDirective,
+    isStandbyTownDirective,
+    resolveStandbyTown,
+    isAtStandbyTown,
     normalizeControlSummary
 };

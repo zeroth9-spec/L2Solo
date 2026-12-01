@@ -576,6 +576,32 @@ module.exports = {
             return;
         }
 
+        if (session.standbyTravel) {
+            const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+            if (!ControlPolicy.isStandbyTownDirective(session, bot)) {
+                session.standbyTravel = undefined;
+                session.standbyTownHold = undefined;
+                session.plan = (session.partyCompanion === true && session.followPlayerSession) ? 'following' : 'hunting';
+                return;
+            }
+            const targetTown = ControlPolicy.resolveStandbyTown(session, {}, bot);
+            if (ControlPolicy.isAtStandbyTown(session, targetTown, bot)) {
+                session.standbyTravel = undefined;
+                session.currentSpot = null;
+                session.shoppingTarget = undefined;
+                session.standbyTownHold = targetTown.name;
+                session.plan = 'resting';
+                return;
+            }
+            if (!bot.state.fetchTowards?.()) {
+                bot.moveTo({
+                    from: { locX: bot.fetchLocX(), locY: bot.fetchLocY(), locZ: bot.fetchLocZ() },
+                    to: { locX: targetTown.locX, locY: targetTown.locY, locZ: targetTown.locZ }
+                });
+            }
+            return;
+        }
+
         const closestTown = BotAI.getClosestTown(bot.fetchLocX(), bot.fetchLocY(), bot.fetchLocZ());
 
         const Improvements = invoke('GameServer/Bot/Economy/BotImprovementService');

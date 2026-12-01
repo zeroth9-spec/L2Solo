@@ -1086,14 +1086,59 @@ module.exports = {
                 const trip = startShopping(session, bot, BotAI, `My bags are full of loot. Heading to ${closestTown.name} to sell and restock.`);
                 if (trip !== 'deferred') return;
             }
+            const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+            if (!session.currentTargetId && !BotTownTravel.inCombat(session, bot)
+                && ControlPolicy.isStandbyTownDirective(session, bot)) {
+                if (session.spotRelocation) BotSpotTravel.cancel(session, bot, 'clan_standby_town');
+                const targetTown = ControlPolicy.resolveStandbyTown(session, {}, bot);
+                if (ControlPolicy.isAtStandbyTown(session, targetTown, bot)) {
+                    session.currentSpot = null;
+                    session.standbyTravel = undefined;
+                    session.standbyTownHold = targetTown.name;
+                    session.pendingFarmDepartureAnnouncement = false;
+                    session.plan = 'resting';
+                    session.lastDecision = { action: 'standby_town', reason: 'clan_standby_town', town: targetTown.name };
+                    return;
+                }
+                session.standbyTownHold = targetTown.name;
+                session.standbyTravel = {
+                    town: targetTown.name,
+                    loc: { locX: targetTown.locX, locY: targetTown.locY, locZ: targetTown.locZ }
+                };
+                BotTownTravel.request(session, bot, BotAI, 'clan_standby_town', {
+                    destinationTown: {
+                        name: targetTown.name,
+                        x: targetTown.locX,
+                        y: targetTown.locY,
+                        z: targetTown.locZ
+                    },
+                    announce: false,
+                    forced: true,
+                    onArrival: () => {
+                        if (ControlPolicy.isStandbyTownDirective(session, bot)) {
+                            session.currentSpot = null;
+                            session.standbyTravel = undefined;
+                            session.standbyTownHold = targetTown.name;
+                            session.pendingFarmDepartureAnnouncement = false;
+                            session.plan = 'resting';
+                        }
+                    }
+                });
+                session.lastDecision = { action: 'return_to_town', reason: 'clan_standby_town', town: targetTown.name };
+                return;
+            }
             const ground = currentHuntingGround(session, bot);
+            const assignedSpot = ControlPolicy.effectiveAssignedSpot(session, null, bot);
             if (leaf?.activity && leaf.activity !== 'hunting' && !session.currentTargetId
                 && !BotTownTravel.inCombat(session, bot)
                 && (!ground || LevelingRoutes.groundVerdict(ground, { level: bot.fetchLevel() }, {
                     mode: 'solo', equipment: equippedItems(bot)
                 }).allowed)) {
                 session.deferredOccupation = DecisionService.occupationKey(leaf);
-                if (session.spotRelocation && session.spotRelocation.deferredOccupation !== session.deferredOccupation
+                const keepingAssignedRelocation = Boolean(assignedSpot && session.spotRelocation
+                    && String(session.spotRelocation.spotId) === String(assignedSpot.id));
+                if (!keepingAssignedRelocation && session.spotRelocation
+                    && session.spotRelocation.deferredOccupation !== session.deferredOccupation
                     && BotSpotTravel.cancel(session, bot, 'selected_occupation')) {
                     bot.automation?.abortAll?.(bot);
                 }
@@ -1113,7 +1158,9 @@ module.exports = {
 
         if (isSoloHunter(session)) {
             const currentGround = currentHuntingGround(session, bot);
-            const groundSafety = currentGround
+            const assignedSpot = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveAssignedSpot(session, null, bot);
+            const onAssignedGround = Boolean(assignedSpot && currentGround && String(assignedSpot.id) === String(currentGround.id));
+            const groundSafety = currentGround && !onAssignedGround
                 ? LevelingRoutes.groundVerdict(currentGround, { level: bot.fetchLevel() }, {
                     mode: 'solo',
                     equipment: equippedItems(bot)

@@ -263,6 +263,32 @@ module.exports = {
 
         const restingWithLeader = session.partyCompanion === true
             && session.followPlayerSession?.actor?.state?.fetchSeated?.() === true;
+        const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+        const standbyDirective = !restingWithLeader && ControlPolicy.isStandbyTownDirective(session, bot);
+        if (standbyDirective) {
+            const targetTown = ControlPolicy.resolveStandbyTown(session, {}, bot);
+            if (ControlPolicy.isAtStandbyTown(session, targetTown, bot)) {
+                session.standbyTownHold = targetTown.name;
+                if (!bot.state.fetchHits?.() && !bot.state.fetchCasts?.()) {
+                    if (BotClassPolicy.modeFor(bot, { session }) === 'solo_pve'
+                        && RestPotion.tryBetweenFights(session, bot, () => SummonerTactics.petRestView(bot))) return;
+                    if (maybeCastManaRegeneration(session, bot, Generics)) return;
+                    if (restsSeated(session, bot)) sitDown(session, bot);
+                    else standUp(session, bot);
+                }
+                return;
+            }
+            if (rested(session, bot)) {
+                session.recoveryLocked = false;
+                session.restWhole = false;
+                delete session.explicitRestOrder;
+                standUp(session, bot);
+                session.plan = 'hunting';
+                return;
+            }
+        } else if (session.standbyTownHold) {
+            session.standbyTownHold = undefined;
+        }
         if (rested(session, bot) && !restingWithLeader) {
             session.recoveryLocked = false;
             session.restWhole = false;

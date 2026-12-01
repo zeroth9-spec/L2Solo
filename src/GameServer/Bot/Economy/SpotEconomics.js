@@ -26,6 +26,7 @@ function moneyShort(state) {
 // least the hour itself, the money queue's floor; the hour itself before its
 // first build) against what an hour of its progress is (the level wish's).
 function moneyWeight(state, persona = BotPersona.of(state)) {
+    if (invoke('GameServer/Clan/ClanBotControlPolicy').isEarnAdenaDirective(state)) return 1;
     const packet = state.stats?.money;
     const money = Array.isArray(packet) ? Math.max(1, Number(Packet.hourAdena(packet)) * Number(Packet.moneyPrice(packet)) || 0) : 1;
     return money / (money + powerWeight(persona));

@@ -186,6 +186,10 @@ const SpotProfiles = {
             spotEconomics: options.spotEconomics || invoke('GameServer/Bot/Economy/SpotEconomics').create(state,
                 { timestamp, mode, members: options.capacityStates }),
             matchupProfiles: invoke('GameServer/Bot/AI/BotTargetMatchup').stateProfiles(state, { ...options, mode }) };
+        if (!['party', 'duo'].includes(mode)) {
+            const assigned = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveAssignedSpot(state, profiles, null, timestamp);
+            if (assigned) return LevelingRoutes.decorateSpot(assigned, LevelingRoutes.routeMatchFor(assigned, state, routeOptions));
+        }
         const plan = state?.stats?.equipmentPlan;
         if (['party', 'duo'].includes(mode) && plan?.status === 'active') {
             const targetLevel = LevelingRoutes.targetLevelForState(state, options);

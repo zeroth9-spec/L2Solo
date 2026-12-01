@@ -1810,6 +1810,7 @@ function startKernel(config = {}) {
         partySession: { partyMinSize: Config.partyMinSize },
         partyMinSize: Config.partyMinSize,
         hallNeeded,
+        clanHallTownOf: state => hallOf(state)?.town || null,
         playerWaiting: id => playerWaits.has(id),
         playerRings: () => playerRings,
         raidRow: id => tables.rows('raids').get(id) || null,
@@ -1999,6 +2000,13 @@ function startKernel(config = {}) {
             // previous shot demand, and its decision point is the ask after its round.
             const karmaPlan = invoke('GameServer/Bot/Population/ColdKarmaPolicy').plan(state, planningSpots, timestamp);
             if (karmaPlan) return karmaPlan;
+            const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+            if (ControlPolicy.isStandbyTownDirective(state, null, timestamp)
+                && !['shopping', 'crafting', 'merchant', 'dead', 'traveling'].includes(state.activity)
+                && !require('./SurvivalFloor').forState(state, timestamp)
+                && !require('./ClanPartyDuty').waiting(state)) {
+                return null;
+            }
             // An old saved plan may hold the same craft project twice: read normalized (every
             // plan built since is: GearPlanSelection finalizePlan), its next review saves it so.
             const originalPlan = state.stats?.equipmentPlan || null;
@@ -2230,9 +2238,20 @@ function startKernel(config = {}) {
         // so the raises applied are this life's.
         // A bot that leaves the far simulation sends no arrival outcome after it.
         if (entry.state.phase !== 'cold') outbox?.drop(id, 'stale');
-        if (previous && previous !== entry.state && entry.state.phase === 'hot' && ownOutput !== 'situation') {
-            nearEvents(id, previous, entry, Number(previousEntry.raiseSeq || 0));
-            nearArrival(id, previous, entry.state);
+        if (previous && previous !== entry.state && entry.state.phase === 'hot') {
+            const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+            if (ControlPolicy.directiveCacheKey(previous) !== ControlPolicy.directiveCacheKey(entry.state)) {
+                dropRoute(id, 'clan_control');
+                entry.wishAdvisory = null;
+                entry.state = {
+                    ...entry.state,
+                    stats: Situations.raise({ ...(entry.state.stats || {}) }, 'spot_empty', null, Situations.bodyPlace(entry.state), id)
+                };
+            }
+            if (ownOutput !== 'situation') {
+                nearEvents(id, previous, entry, Number(previousEntry.raiseSeq || 0));
+                nearArrival(id, previous, entry.state);
+            }
         }
         // The near bookkeeping ends with the body: a far record keeps no
         // route rows of a near decision, and the next activation's raises

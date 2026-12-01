@@ -430,6 +430,8 @@ function lifecycleKind(state = {}, facts = NO_FACTS) {
     // is main's; a failed visit waits for the build's next waking situation.
     if (stats.mammonReturn || (Situations ||= require('../Situations')).woken(stats, 'build')
         && C4Unseal.sealedHeld(state.inventory)) return 'command';
+    if (invoke('GameServer/Clan/ClanBotControlPolicy').isStandbyTownDirective(state)
+        && !['shopping', 'crafting', 'merchant'].includes(state.activity)) return 'resolver';
     if (String(plan.strategy || '') === 'craft') {
         if (state.activity !== 'hunting' || ['component_ready', 'ready_to_craft'].includes(String(plan.status || ''))) return 'command';
     }
@@ -693,6 +695,7 @@ class ColdSimulationKernel {
         // Numeric member ids only, bounded by active party rosters (<=9 each); dropped at completion, release or dissolve.
         this.partyRequirementProgress = new Map();
         this.planLifecycle = typeof options.planLifecycle === 'function' ? options.planLifecycle : null;
+        this.clanHallTownOf = typeof options.clanHallTownOf === 'function' ? options.clanHallTownOf : null;
         this.equipmentBridgeReason = typeof options.equipmentBridgeReason === 'function'
             ? options.equipmentBridgeReason : null;
         this.projectResolve = typeof options.projectResolve === 'function' ? options.projectResolve : null;
@@ -1077,6 +1080,14 @@ class ColdSimulationKernel {
                 nextKind = lifecycleKind(state, this);
                 unchanged = lifecycleKind(current.state, this) === nextKind;
             }
+        }
+        const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+        const directiveChanged = !!current && ControlPolicy.directiveCacheKey(current.state) !== ControlPolicy.directiveCacheKey(state);
+        if (directiveChanged) {
+            current.huntSpot = null;
+            current.wishAdvisory = null;
+            nextDue = Math.min(nextDue ?? this.dueAt(state), this.now());
+            unchanged = false;
         }
         if (unchanged) {
             // A full catalog refresh normally resends the same state. Keep the
@@ -1708,6 +1719,7 @@ class ColdSimulationKernel {
                 assessRelationship: this.interactionMemory.assess.bind(this.interactionMemory),
                 state: resolveState,
                 spot,
+                clanHallTown: this.clanHallTownOf ? this.clanHallTownOf(resolveState) : null,
                 lastFight: lastFight(resolveState, lifecyclePlan, this.states.get(id)),
                 spotHunters: this.spotHunters(spot),
                 targetNpcId: Number(lifecyclePlan?.targetNpcId
@@ -2481,6 +2493,7 @@ class ColdSimulationKernel {
             let result = guide || occupationRound(resolveState, lifecyclePlan, timestamp, this.states.get(Number(characterId))) || await this.resolveSolo({
                 ...roundOptions,
                 state: resolveState,
+                clanHallTown: this.clanHallTownOf ? this.clanHallTownOf(resolveState) : null,
                 lastFight: lastFight(resolveState, lifecyclePlan, this.states.get(Number(characterId))),
                 elapsedMs,
                 rng: deterministicRandom(active.state),

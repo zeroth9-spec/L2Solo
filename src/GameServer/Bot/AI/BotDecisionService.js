@@ -175,6 +175,23 @@ const BotDecisionService = {
             if (DecisionEvents.commandPending(session)) return { action: 'search_locally', reason: 'awaiting_command_answer' };
             const loc = physicalLocation(status, session);
             const physical = SpotService.findCurrentSpot(loc);
+            const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+            if (ControlPolicy.isStandbyTownDirective(session, session.actor)) {
+                const targetTown = ControlPolicy.resolveStandbyTown(session, {}, session.actor);
+                return ControlPolicy.isAtStandbyTown(session, targetTown, session.actor)
+                    ? { action: 'rest', reason: 'clan_standby_town', town: targetTown.name }
+                    : { action: 'return_to_town', reason: 'clan_standby_town', town: targetTown.name };
+            }
+            const assignedSpot = ControlPolicy.effectiveAssignedSpot(session, null, session.actor);
+            if (assignedSpot) {
+                if (SpotService.arrivedAt(assignedSpot, loc) || String(physical?.id ?? '') === String(assignedSpot.id)) {
+                    if (String(session.currentSpot?.id ?? '') !== String(assignedSpot.id)) {
+                        SpotService.assignSpot(session, assignedSpot);
+                    }
+                    return { action: 'search_locally', reason: 'clan_assigned_spot' };
+                }
+                return { action: 'move_to_spot', reason: 'clan_assigned_spot', spot: assignedSpot };
+            }
             // An errand holds the body only on its ground while it may hunt there
             // (BotRoute.occupationHolds over SpotService.standingSpot, its marks, the ground
             // raised empty and the spot it goes to when sent to hunt: the cold trip's rule and

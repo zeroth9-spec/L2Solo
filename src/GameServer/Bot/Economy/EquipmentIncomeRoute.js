@@ -11,6 +11,7 @@ const Diagnostics = require('./EconomyDiagnostics');
 // Deep-blue drop/spoil penalties still apply in the native reward facts.
 // Clan warehouse custody does not change a member's ordinary earning routes.
 function economicHunt(state) {
+    if (invoke('GameServer/Clan/ClanBotControlPolicy').isEarnAdenaDirective(state)) return true;
     return invoke('GameServer/Bot/AI/PersonalGearProgression').adventurer(state)
         && /^(power:|resale:)/.test(String(state.stats?.wishFocus?.[0] || ''));
 }
@@ -140,6 +141,13 @@ function find(state, { spots = [], timestamp = Date.now(), price, required = fal
         const accept = broke ? spot => !needsDrinks(state, spot, true) : null;
         return { route: fixedRoute(Karma.washSpot(state, spots, timestamp, accept), evaluate), error: evaluate.incomeError };
     }
+    const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+    const assigned = ControlPolicy.effectiveAssignedSpot(state, spots, null, timestamp);
+    if (assigned) {
+        const { evaluate } = valuesFor(state, timestamp, price);
+        return { route: fixedRoute(assigned, evaluate), error: evaluate.incomeError };
+    }
+    const earnAdena = ControlPolicy.isEarnAdenaDirective(state, null, timestamp);
     if (!invoke('GameServer/Bot/AI/PersonalGearProgression').adventurer(state)) return none;
     const minGap = -15;
     list ||= spotList(state, { price });
@@ -215,7 +223,7 @@ function find(state, { spots = [], timestamp = Date.now(), price, required = fal
     const { pick, ranked } = Search.rank(state, { candidates: [true, false].flatMap(candidates), fits, value,
         tie: (a, b) => Number(a.spot.avgLevel || 1) - Number(b.spot.avgLevel || 1) || String(a.spot.id).localeCompare(String(b.spot.id)) },
     { excluded, repelled: invoke('GameServer/Bot/Population/SpotRecords').reader(state, invoke('GameServer/Bot/AI/BotPersona').of(state)),
-        allowed: (candidate, spot) => asked(spot), maxChecks, mode: 'solo', count: true,
+        allowed: (candidate, spot) => asked(spot), maxChecks, mode: 'solo', habit: earnAdena ? false : undefined, count: true,
         preferred: require('./BotSoulCrystal').spotPreference(state) });
     if (!pick) {
         // No camp of its window it may take (a healer's kit refused by every camp near its level): easier

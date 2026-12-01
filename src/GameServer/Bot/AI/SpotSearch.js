@@ -169,6 +169,7 @@ function leveling(state, options = {}) {
     const current = options.currentSpot || null;
     const targetLevel = LevelingRoutes.targetLevelForState(state, options);
     const soloSearch = solo(state, options.mode);
+    const earnAdena = soloSearch && invoke('GameServer/Clan/ClanBotControlPolicy').isEarnAdenaDirective(state, null, Number(options.timestamp || Date.now()));
     const starter = Spots.isProtectedStarterCohort(state);
     const currentMatch = current ? LevelingRoutes.scoreSpot(current, state, options) : null;
     // One reader per search: profiles and safety are read once.
@@ -190,7 +191,7 @@ function leveling(state, options = {}) {
         || excluded.has(String(current.id)));
     const kept = () => LevelingRoutes.decorateSpot(current, currentMatch);
     const isCurrent = spot => !!current && spot?.id === current.id;
-    if (current && !mustRelocate && (starter || suitable(current))) return kept();
+    if (current && !mustRelocate && !earnAdena && (starter || suitable(current))) return kept();
     const withRoute = spot => LevelingRoutes.decorateSpot(spot, LevelingRoutes.routeMatchFor(spot, state, options));
     const list = options.list || invoke('GameServer/Bot/Economy/EquipmentIncomeRoute').spotList(state);
     // The list's verdicts, one per spot for the whole search.
@@ -201,19 +202,29 @@ function leveling(state, options = {}) {
         return passed;
     };
     // countHabit: the pick is the route's answer (BotRoute.choose); the list's `any` is counted only when taken.
-    const ctx = { excluded, repelled: options.repelled || null, allowed: (candidate, spot) => allowed(spot), habit: soloSearch,
+    const ctx = { excluded, repelled: options.repelled || null, allowed: (candidate, spot) => allowed(spot), habit: earnAdena ? false : soloSearch,
         mode: options.mode, count: options.countHabit === true,
         preferred: soloSearch && require('../Economy/BotSoulCrystal').spotPreference(state) };
+    const ecoValue = (candidate, spot, shots) => {
+        if (!earnAdena || typeof options.spotEconomics !== 'function') return candidate.value;
+        const row = options.spotEconomics(spot, shots);
+        if (!row) return candidate.value;
+        return row.income > 0 ? Math.max(0, Number(row.valueHours) || 0) : 0;
+    };
     for (const shots of [true, false]) {
         const candidates = list.values(shots, targetLevel).map(row => ({ spot: SpotIndex.spotById(profiles, row.spotId), value: row.value }));
-        const goal = fits => ({ candidates, sorted: true, value: candidate => candidate.value,
-            fits: (candidate, spot) => !foreign(spot) && !(mustRelocate && isCurrent(spot)) && fits(spot) });
+        const goal = fits => ({
+            candidates,
+            sorted: !(earnAdena && typeof options.spotEconomics === 'function'),
+            value: (candidate, spot) => ecoValue(candidate, spot, shots),
+            fits: (candidate, spot) => !foreign(spot) && !(mustRelocate && isCurrent(spot)) && fits(spot)
+        });
         const fitting = rank(state, goal(suitable), ctx).pick;
         if (fitting) { Diagnostics.count('spot_list', 'pick', 'suitable'); return withRoute(fitting.spot); }
         const listed = rank(state, goal(() => true), { ...ctx, count: false }), any = listed.pick;
         if (!any) continue;
         // Without a suitable camp a solo bot keeps its current one when the list holds it.
-        if (soloSearch && current && !mustRelocate && !foreign(current)
+        if (soloSearch && !earnAdena && current && !mustRelocate && !foreign(current)
             && candidates.some(candidate => isCurrent(candidate.spot)) && allowed(current)) {
             Diagnostics.count('spot_list', 'pick', 'current');
             return kept();
@@ -230,7 +241,7 @@ function leveling(state, options = {}) {
     let routeCandidates = relocation.length ? relocation : candidates;
     let fitting = routeCandidates.filter(suitable);
     // Without a suitable camp a solo bot hunts allowed ground near its level: it keeps its current camp.
-    if (soloSearch && !fitting.length && current && !mustRelocate && routeCandidates.some(profile => profile.id === current.id)) {
+    if (soloSearch && !earnAdena && !fitting.length && current && !mustRelocate && routeCandidates.some(profile => profile.id === current.id)) {
         Diagnostics.count('spot_list', 'pick', 'current');
         return kept();
     }
@@ -249,6 +260,11 @@ function leveling(state, options = {}) {
         Diagnostics.count('spot_list', 'pick', routeCandidates.length ? 'near_level' : 'none');
     }
     const fallback = (fitting.length ? fitting : routeCandidates).sort((a, b) => {
+        if (earnAdena && typeof options.spotEconomics === 'function') {
+            const aEco = options.spotEconomics(a)?.valueHours ?? -Infinity;
+            const bEco = options.spotEconomics(b)?.valueHours ?? -Infinity;
+            if (bEco !== aEco) return bEco - aEco;
+        }
         if (foreign(a) !== foreign(b)) return foreign(a) ? 1 : -1;
         const aGap = Math.abs(a.avgLevel - targetLevel), bGap = Math.abs(b.avgLevel - targetLevel);
         if (aGap !== bGap) return aGap - bGap;

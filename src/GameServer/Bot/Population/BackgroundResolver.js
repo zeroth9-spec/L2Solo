@@ -44,7 +44,8 @@ const RoundLoot = require('./RoundLoot');
 const InventoryLimits = require('../../Inventory/InventoryLimits');
 const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
 const { SPOT_CELL_SIZE } = invoke('GameServer/World/WorldConstants');
-const { RUN_SPEED } = require('./ColdTrip');
+const ColdTrip = require('./ColdTrip');
+const { RUN_SPEED } = ColdTrip;
 const ColdClock = require('./ColdClock');
 const Diagnostics = require('../Economy/EconomyDiagnostics');
 const GameTime = invoke('GameServer/World/GameTime');
@@ -221,12 +222,45 @@ function resolveRest(state, elapsedMs, timestamp, options = {}) {
     // ARCH-NOTE: Native checkpoints require integer milliseconds. A pet's regen
     // and a potion's ms are fractions; ceil the deadline so a rest never ends early.
     const restUntil = resting ? Math.ceil(timestamp + remainingMs) : null;
+    const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+    if (!resting && !options.party && ControlPolicy.isStandbyTownDirective(state, null, timestamp)) {
+        const targetTown = ControlPolicy.resolveStandbyTown(state, { clanHallTown: options.clanHallTown });
+        if (ControlPolicy.isAtStandbyTown(state, targetTown)) {
+            return {
+                patch: {
+                    activity: 'resting',
+                    spotId: null,
+                    currentRegion: targetTown.name,
+                    vitals,
+                    stats: { ...(seated.stats || {}), restUntil: null, standbyTownHold: targetTown.name }
+                },
+                events: [],
+                materialize: { exp: 0, sp: 0, adena: 0, items: [] },
+                nextResolveAt: timestamp + ControlPolicy.STANDBY_RESOLVE_MS,
+                debug: { activity: 'resting', reason: 'clan_standby_town', town: targetTown.name, regen, remainingMs, requireMana }
+            };
+        }
+        return {
+            patch: {
+                activity: 'hunting',
+                vitals,
+                stats: { ...(seated.stats || {}), restUntil: null }
+            },
+            events: [],
+            materialize: { exp: 0, sp: 0, adena: 0, items: [] },
+            nextResolveAt: timestamp,
+            debug: { activity: 'recovered', reason: 'clan_standby_town_relocate', regen, remainingMs, requireMana }
+        };
+    }
+    const nextStats = seated.stats?.standbyTownHold
+        ? { ...(seated.stats || {}), restUntil, standbyTownHold: null }
+        : { ...(seated.stats || {}), restUntil };
 
     return {
         patch: {
             activity: resting ? 'resting' : 'hunting',
             vitals,
-            stats: { ...(seated.stats || {}), restUntil }
+            stats: nextStats
         },
         events: resting ? [] : [{
             type: 'recovered',
@@ -278,12 +312,13 @@ function resolveTravel(state, timestamp = Date.now()) {
     const arrivalActivity = travel.arrivalActivity || 'shopping';
     const nextStats = { ...(state.stats || {}), travel: arrived ? null : travel };
     if (arrived && travel.clearMarketReturn) nextStats.marketReturn = null;
+    const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
     return {
         patch: {
             activity: arrived ? arrivalActivity : 'traveling',
             loc,
             currentRegion: arrived ? travel.regionName || travel.townName || state.currentRegion : state.currentRegion,
-            spotId: arrived && travel.spotId ? travel.spotId : state.spotId,
+            spotId: arrived ? (travel.spotId ? travel.spotId : travel.clearSpot ? null : state.spotId) : state.spotId,
             stats: nextStats
         },
         events: arrived ? [{
@@ -304,9 +339,11 @@ function resolveTravel(state, timestamp = Date.now()) {
         // Until arrival nothing changes.  On arrival, schedule the finite
         // shopping/crafting transition for the next scheduler pass instead of
         // parking the bot for another arbitrary polling interval.
-        nextResolveAt: arrived && ['shopping', 'crafting'].includes(arrivalActivity)
-            ? timestamp
-            : arrived ? timestamp + 30000 : arrivalAt,
+        nextResolveAt: arrived && travel.reason === 'clan_standby_town'
+            ? timestamp + ControlPolicy.STANDBY_RESOLVE_MS
+            : arrived && ['shopping', 'crafting'].includes(arrivalActivity)
+                ? timestamp
+                : arrived ? timestamp + 30000 : arrivalAt,
         debug: { activity: 'traveling', arrived, progress, townName: travel.townName || null, arrivalActivity }
     };
 }
@@ -2584,7 +2621,7 @@ const BackgroundResolver = {
     resolveFight,
     // spotHunters: the bots on the spot, from the caller's occupancy.
     // lastFight: the bot's next act waits for the engaged fight: the round starts no new one (PveEncounter.holdsTrip).
-    resolveSolo({ state, spot, targetNpcId = 0, lastFight = false, elapsedMs = 60000, spotHunters = 1, rng = Math.random, timestamp = Date.now() }) {
+    resolveSolo({ state, spot, targetNpcId = 0, lastFight = false, elapsedMs = 60000, spotHunters = 1, rng = Math.random, timestamp = Date.now(), clanHallTown = null }) {
         if (!state) {
             return {
                 patch: {},
@@ -2714,7 +2751,7 @@ const BackgroundResolver = {
         }
 
         if (state.activity === 'resting') {
-            return resolveRest(state, elapsedMs, timestamp);
+            return resolveRest(state, elapsedMs, timestamp, { clanHallTown });
         }
 
         // The floor is a between-fights read too: a pending fight goes on first.
@@ -2722,7 +2759,7 @@ const BackgroundResolver = {
         const floor = continuing ? null : SurvivalFloor.forState(state, timestamp);
         if (floor?.action === 'rest') {
             // It sat down at its last round's end (the floor reads that round's vitals).
-            const resting = resolveRest(state, elapsedMs, timestamp, { requireMana: true });
+            const resting = resolveRest(state, elapsedMs, timestamp, { requireMana: true, clanHallTown });
             resting.debug.reason = 'survival_no_mp';
             return resting;
         }
@@ -2734,6 +2771,57 @@ const BackgroundResolver = {
         const clanDuty = invoke('GameServer/Bot/Population/ClanPartyDuty');
         if (clanDuty.released(state)) return clanDuty.release(state, timestamp);
         if (clanDuty.waiting(state)) return clanDuty.hold(state, timestamp);
+
+        const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+        if (!continuing && ControlPolicy.isStandbyTownDirective(state, null, timestamp)) {
+            const targetTown = ControlPolicy.resolveStandbyTown(state, { clanHallTown });
+            if (ControlPolicy.isAtStandbyTown(state, targetTown)) {
+                return {
+                    patch: {
+                        activity: 'resting',
+                        spotId: null,
+                        currentRegion: targetTown.name,
+                        stats: {
+                            ...(state.stats || {}),
+                            restUntil: null,
+                            travel: null,
+                            pveEncounter: null,
+                            standbyTownHold: targetTown.name
+                        }
+                    },
+                    events: [],
+                    materialize: { exp: 0, sp: 0, adena: 0, items: [] },
+                    nextResolveAt: timestamp + ControlPolicy.STANDBY_RESOLVE_MS,
+                    debug: { activity: 'resting', reason: 'clan_standby_town', town: targetTown.name, fights: 0, wins: 0 }
+                };
+            }
+            const travelSpec = {
+                to: { locX: targetTown.locX, locY: targetTown.locY, locZ: targetTown.locZ },
+                townName: targetTown.name,
+                regionName: targetTown.name,
+                spotId: null,
+                clearSpot: true,
+                arrivalActivity: 'resting',
+                arrivalEvent: 'arrived_town',
+                reason: 'clan_standby_town'
+            };
+            const extraStats = { pveEncounter: null, restUntil: null, standbyTownHold: targetTown.name };
+            const traveling = ColdTrip.toTown(state, travelSpec, timestamp, extraStats)
+                || ColdTrip.walkToTown(state, travelSpec, timestamp, extraStats);
+            return {
+                patch: {
+                    activity: 'traveling',
+                    spotId: null,
+                    adena: traveling.adena,
+                    inventory: traveling.inventory,
+                    stats: traveling.stats
+                },
+                events: [],
+                materialize: { exp: 0, sp: 0, adena: 0, items: [] },
+                nextResolveAt: traveling.timing.nextResolveAt,
+                debug: { activity: 'traveling', reason: 'clan_standby_town', town: targetTown.name, fights: 0, wins: 0 }
+            };
+        }
 
         if (invoke('GameServer/Bot/Population/RaidSoloBoundary').blocked(state, spot, targetNpcId)) {
             const cleared = invoke('GameServer/Bot/Population/RaidSoloBoundary').clear(state);

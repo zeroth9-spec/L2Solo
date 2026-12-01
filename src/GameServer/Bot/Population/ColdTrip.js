@@ -98,6 +98,12 @@ function toTown(state, travel, timestamp = Date.now(), extraStats = {}) {
     return begin(paid, { ...travel, method: plan.method, ...payment }, timestamp, plan.durationMs, extraStats);
 }
 
+function walkToTown(state, travel, timestamp = Date.now(), extraStats = {}) {
+    const from = state.loc || {};
+    const durationMs = Math.max(1000, runMs(from, travel.to));
+    return begin(state, { ...travel, method: 'walk' }, timestamp, durationMs, extraStats);
+}
+
 // The time to a spot point `to`: on foot all the way, or from the town a
 // Scroll of Escape reaches (in it already: a walk to its gatekeeper) through
 // the gatekeeper hops to a teleport point, then on foot; whichever is sooner.
@@ -168,5 +174,5 @@ function positionAt(state, timestamp = Date.now()) {
 
 module.exports = {
     FALLBACK_TRIP_MS, RUN_SPEED, TOWN_RADIUS, HOP_MS,
-    runMs, point, townPlan, meetingTownPlan, toTown, toSpot, spotPlan, resumeRun, positionAt
+    runMs, point, townPlan, meetingTownPlan, toTown, walkToTown, toSpot, spotPlan, resumeRun, positionAt
 };

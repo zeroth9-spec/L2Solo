@@ -51,6 +51,20 @@ function evaluate(state = {}, options = {}) {
     if (errand?.town && errand.selfId > 0 && !elsewhere) return [{ type: 'market_errand',
         target: { itemId: errand.selfId, amount: errand.amount },
         plan: { kind: 'market_buy', expectedBenefit: 'market_errand', marketTown: errand.town, purpose: errand.purpose } }];
+    const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+    if (ControlPolicy.isStandbyTownDirective(state, null, timestamp)) {
+        const targetTown = ControlPolicy.resolveStandbyTown(state, { clanHallTown: options.clanHallTown });
+        return [{
+            type: 'standby_town',
+            target: { town: targetTown.name },
+            plan: {
+                kind: 'standby_town',
+                town: targetTown.name,
+                expectedBenefit: 'clan_standby_town',
+                risk: 0
+            }
+        }];
+    }
     context ||= ColdEconomyDecision.economyFor(state, { ...options, timestamp });
     options.onEconomy?.(context);
     const leaf = context.network.activity;

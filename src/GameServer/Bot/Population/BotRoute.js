@@ -318,6 +318,10 @@ function record(state, chosen, party, partyMembers = [], { spots, currentSpot = 
         : SpotRiskPolicy.backoffForStates(frame.routedMembers, currentId, timestamp);
     const unsafe = unsafeSoloGround(state, currentSpot, frame);
     const activeEquipmentPlan = state.stats?.equipmentPlan?.status === 'active';
+    const assignedSpot = !partyRoute
+        ? invoke('GameServer/Clan/ClanBotControlPolicy').effectiveAssignedSpot(state, spots, null, timestamp)
+        : null;
+    const isAssigned = Boolean(assignedSpot && String(assignedSpot.id) === String(selected.id));
     return {
         needed: true,
         mode: partyRoute ? 'party' : 'solo',
@@ -328,9 +332,11 @@ function record(state, chosen, party, partyMembers = [], { spots, currentSpot = 
         travelMs: ColdTrip.spotPlan(state, destinations[String(state.characterId)] || selected.center).durationMs,
         reason: partyRoute
             ? 'party_spot_replan'
-            : unsafe ? 'unsafe_ground_evacuation'
-                : spotBackoff ? 'death_pressure_replan'
-                    : activeEquipmentPlan ? 'equipment_source_replan' : 'level_replan',
+            : isAssigned
+                ? 'clan_assigned_spot'
+                : unsafe ? 'unsafe_ground_evacuation'
+                    : spotBackoff ? 'death_pressure_replan'
+                        : activeEquipmentPlan ? 'equipment_source_replan' : 'level_replan',
         ...(spotBackoff ? { cause: 'death_pressure', spotBackoff }
             : repairingPartyPosition ? { cause: 'position_mismatch' } : {}),
         to: destinations[String(state.characterId)] || null,
@@ -396,19 +402,23 @@ function noHuntHere(ground, excludedSpotIds, emptyGround = null) {
 function trip(owner, state, leaf, { spots, currentSpot = null, timestamp, out = null }) {
     const held = heldHuntSpot(owner, state, leaf, { spots, timestamp });
     if (out) out.held = held;
+    const ControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+    if (ControlPolicy.isStandbyTownDirective(state, null, timestamp)) return null;
     if (!routable(state, null, [])) return null;
     const frame = frameFor(state, null, [], timestamp);
     frame.owner = owner || null;
+    const assignedSpot = ControlPolicy.effectiveAssignedSpot(state, spots, null, timestamp);
+    const stayingOnAssigned = Boolean(assignedSpot && currentSpot && String(assignedSpot.id) === String(currentSpot.id));
     // The accepted occupation owns this round on the bot's camp. A routine hunting
     // replan must not turn a pending purchase/craft/sale into another field trip
     // before the native economy executor gets to carry it out (occupationHolds).
     if (occupationHolds(leaf, currentSpot, frame.excludedSpotIds, { emptyGround: state.stats?.emptyGround, heldSpotId: held?.spotId })
-        && !unsafeSoloGround(state, currentSpot, frame)) {
+        && (stayingOnAssigned || !unsafeSoloGround(state, currentSpot, frame))) {
         EconomyDiagnostics.count('route', 'trip', 'occupation');
         return null;
     }
     let chosen = held;
-    if (unsafeSoloGround(state, currentSpot, frame)
+    if (!stayingOnAssigned && unsafeSoloGround(state, currentSpot, frame)
         && (!chosen?.spotId || String(chosen.spotId) === String(currentSpotId(state, null, spots) || ''))) {
         EconomyDiagnostics.count('route', 'trip', 'evacuate');
         chosen = choose(state, currentSpot, null, [], { spots, timestamp, frame });
@@ -511,6 +521,8 @@ function huntSpot(state, leaf, { spots, timestamp, owner = null }) {
         const spot = SpotIndex.spotById(spots, earning.spotId);
         return { spotId: spot && spot.raidBoss !== true ? String(spot.id) : null };
     }
+    const assigned = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveAssignedSpot(hunter, spots, null, timestamp);
+    if (assigned) return { spotId: String(assigned.id) };
     const frame = frameFor(hunter, null, [], timestamp);
     frame.owner = owner;
     const wished = leafChoice(hunter, leaf, { spots, timestamp, frame });
@@ -550,7 +562,8 @@ function heldHuntSpot(owner, state, leaf, { spots, timestamp }) {
         + `|${planKey(stats.equipmentPlan, stats.partyRequest)}`
         + `|${stats.earning?.spotId ?? ''}|${EquipmentIncomeRoute.isCommanded(stats.earning) ? 1 : 0}`
         + `|${Number(state.level) || 0}|${state.party?.partyId || state.partyId || ''}`
-        + `|${SpotRiskPolicy.exclusionVersion(state).revision}|${state.spotId ?? ''}`;
+        + `|${SpotRiskPolicy.exclusionVersion(state).revision}|${state.spotId ?? ''}`
+        + `|${invoke('GameServer/Clan/ClanBotControlPolicy').directiveCacheKey(state)}`;
     const held = owner?.huntSpot;
     if (held?.key === key) return held.value;
     const value = huntSpot(state, leaf, { spots, timestamp, owner });
