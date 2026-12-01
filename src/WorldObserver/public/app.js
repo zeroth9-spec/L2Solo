@@ -103,6 +103,8 @@ const state = {
     clanOrderConflict: false,
     clanOrderSaving: false,
     clanOrderMessage: null,
+    clanBotControlState: {},
+    clanBotControlTimers: {},
     knowledgeNpcFocus: null,
     knowledgeNpcLoading: false,
     knowledgeNpcRequest: 0,
@@ -278,6 +280,7 @@ const ROLE_LABELS = Object.freeze({
     mage: 'Mage',
     archer: 'Archer',
     dagger: 'Dagger',
+    spoiler: 'Spoiler',
     crafter: 'Crafter',
     player: 'Player',
     member: 'Member'
@@ -1510,7 +1513,7 @@ function renderClanManager() {
     content.innerHTML = `<header class="clan-manager-header"><div class="clan-manager-heading"><span class="section-kicker">Clan management</span><h2 id="clanManagerTitle">${clanCrestMarkup(clan, 'large')}${text(clan.name)}</h2><p>Level ${number(clan.level)} · ${number(clan.memberCount)} members · ${number(clan.warehouse?.adena)} Adena in warehouse</p><div class="clan-manager-current-status" aria-label="Current clan goal">${currentGoal.iconUrl ? `<img src="${text(currentGoal.iconUrl)}" alt="">` : uiIcon(clan.goal?.type === 'adena' ? 'coins' : 'target')}<span>${detail.order ? 'Manual' : 'Automatic'} · ${text(currentGoal.title)}</span><b class="clan-goal-status" data-status="${text(clan.goal?.status || 'idle')}">${text(clan.goal ? clanOrderStatusLabel(clan.goal.status) : 'Waiting')}</b></div></div><button class="clan-manager-close" type="button" data-clan-manager-close aria-label="Close clan management" title="Close clan management">${uiIcon('close')}</button></header>
         <nav class="clan-manager-tabs" aria-label="Clan management sections">${[['goal', 'target', 'Goal'], ['members', 'users', 'Members'], ['warehouse', 'warehouse', 'Warehouse'], ['activity', 'history', 'Activity'], ['appearance', 'shield', 'Appearance']].map(([id, icon, label]) => `<button type="button" data-clan-manager-tab="${id}" aria-current="${tab === id ? 'page' : 'false'}">${uiIcon(icon)}${label}${id === 'members' ? `<span>${number(detail.members.length)}</span>` : ''}</button>`).join('')}</nav>
         <div class="clan-manager-body">${clanManagementMarkup(clan)}
-        ${tab === 'members' ? `<section><div class="clan-manager-section-heading"><h3>Clan members</h3><p>Open a profile to inspect equipment and current activity. Goal executors are chosen in the Goal tab.</p></div><div class="clan-member-list">${detail.members.map(member => `<button type="button" class="clan-member-row" data-clan-member-id="${member.id}" data-clan-member-kind="${text(member.kind)}"><span class="clan-member-main"><strong>${text(member.name)}</strong><span>${text(member.className)} · Lv ${number(member.level)}</span></span><span class="clan-member-state"><strong>${text(activityLabel(member.activity || member.phase))}</strong><span>${text(member.region)}</span></span></button>`).join('')}</div></section>` : ''}
+        ${tab === 'members' ? `<section><div class="clan-manager-section-heading"><h3>Clan members</h3><p>Open a profile to inspect equipment and current activity. Goal executors are chosen in the Goal tab.</p></div><div class="clan-member-list" role="list">${detail.members.map(member => clanMemberRowMarkup(member, { playerManaged: Boolean(clan.playerManaged), includeLeaderCrown: false })).join('')}</div></section>` : ''}
         ${tab === 'warehouse' ? `<section><div class="clan-manager-section-heading"><h3>Shared warehouse</h3><p>Available stock is used by clan goals. Reserved quantities are held for ongoing work.</p></div><div class="clan-manager-table-wrap"><table><thead><tr><th>Item</th><th>Total</th><th>Reserved</th><th>Available</th></tr></thead><tbody>${(detail.warehouse || []).map(item => `<tr><td>${clanTableItem(item)}</td><td>${number(item.amount)}</td><td>${number(item.reservedAmount)}</td><td>${number(Math.max(0, item.amount - item.reservedAmount))}</td></tr>`).join('') || '<tr><td colspan="4">The warehouse is empty.</td></tr>'}</tbody></table></div>${clanHallMarkup(detail.clanHall)}</section>` : ''}
         ${tab === 'activity' ? `<section class="clan-manager-activity"><div class="clan-manager-section-heading"><h3>Recent activity</h3><p>Goal changes, gathering, crafting and delivery.</p></div>${(detail.events || []).map(event => `<div class="clan-event-row"><strong>${text(uiLabel('event', event.eventType, 'Clan update'))}</strong><span>${text(uiLabel('reason', event.reasonCode, null) || readableToken(event.reasonCode))}</span><time>${text(formatTime(event.occurredAt))}</time></div>`).join('') || '<p>No activity yet.</p>'}</section>` : ''}
         </div><footer class="clan-manager-footer"><span>${state.clanOrderDraft || state.clanCrestDraft ? 'Unsaved edits stay here when you close this window.' : 'Saved goals keep running when you leave Observer.'}</span><button type="button" data-clan-manager-close>Done</button></footer>`;
@@ -1645,12 +1648,7 @@ function renderClanDetail() {
                     <span>${number(members.length)} total · open a member profile</span>
                 </div>
                 <div class="clan-member-list" role="list">
-                    ${members.length ? members.map((member) => `
-                        <button class="clan-member-row" type="button" data-clan-member-id="${escapeHtml(member.id)}" data-clan-member-kind="${escapeHtml(member.kind)}">
-                            <span class="clan-member-main"><strong>${text(member.isLeader ? `♛ ${member.name}` : member.name)}</strong><span>${member.title ? `${text(member.title)} · ` : ''}${text(member.className, 'Unknown class')} · ${text(roleLabel(member.role || 'member'))} · Lv ${number(member.level, '?')}</span></span>
-                            <span class="clan-member-state"><strong>${text(activityLabel(member.activity || member.phase), member.phase)}</strong><span>${text(member.region, 'Unknown location')}</span></span>
-                        </button>
-                    `).join('') : '<div class="list-empty">No clan members found.</div>'}
+                    ${members.length ? members.map((member) => clanMemberRowMarkup(member, { playerManaged: Boolean(clan.playerManaged), includeLeaderCrown: true })).join('') : '<div class="list-empty">No clan members found.</div>'}
                 </div>
             </section>
             <aside class="clan-events">
@@ -1670,10 +1668,170 @@ function selectClan(clanId) {
     resetClanCrestDraft();
     resetClanCrestGeneration();
     resetClanOrderDraft();
+    resetClanBotControlState();
     state.clanManagerOpen = false;
     els.clanManagerDialog?.close();
     state.clanCrestMessage = null;
     state.selectedClanId = clanId;
+}
+
+function resetClanBotControlState() {
+    for (const timer of Object.values(state.clanBotControlTimers || {})) {
+        window?.clearTimeout?.(timer);
+    }
+    state.clanBotControlState = {};
+    state.clanBotControlTimers = {};
+}
+
+function clanBotControlErrorMessage(code, fallback = 'Could not update bot settings') {
+    if (code) {
+        const translated = uiLabel('botControl', code, null);
+        if (translated) return translated;
+    }
+    return fallback || 'Could not update bot settings';
+}
+
+function clanBotControlMarkup(member) {
+    const botId = Number(member?.id || 0);
+    const controlState = state.clanBotControlState?.[botId] || null;
+    const saving = Boolean(controlState?.saving);
+    const rawPlan = member?.classPlan;
+    const selectedPlan = rawPlan === null || rawPlan === undefined || rawPlan === '' ? null : Number(rawPlan);
+    const branches = Array.isArray(member?.availableBranches) ? member.availableBranches : [];
+    const editable = member?.classPlanEditable === true;
+    const branchOptions = branches.map((branch) => {
+        const targetId = Number(branch.targetClassId);
+        const branchLabel = `${branch.path || branch.targetClassName || `Class ${targetId}`}${branch.role ? ` (${roleLabel(branch.role)})` : ''}`;
+        return `<option value="${escapeHtml(targetId)}"${selectedPlan === targetId ? ' selected' : ''}>${text(branchLabel)}</option>`;
+    }).join('');
+    const classPlanControl = editable
+        ? `<label class="clan-bot-control-field"><span class="clan-bot-control-label">Class path</span><select class="clan-bot-class-select" data-clan-bot-class-plan="${escapeHtml(botId)}" aria-label="${text(`Class path for ${member.name}`)}"${saving ? ' disabled' : ''}><option value=""${selectedPlan === null ? ' selected' : ''}>Auto</option>${branchOptions}</select></label>`
+        : `<div class="clan-bot-control-field"><span class="clan-bot-control-label">Class path</span><span class="clan-bot-control-badge is-locked" title="${text('Class branch is locked after the 2nd class transfer')}">${text(member.className, 'Current branch')} · Locked</span></div>`;
+    const statusMarkup = saving
+        ? '<span class="clan-bot-control-status is-saving" role="status">Saving…</span>'
+        : controlState?.message
+            ? `<span class="clan-bot-control-status ${controlState.status === 'error' ? 'is-error' : 'is-success'}" role="${controlState.status === 'error' ? 'alert' : 'status'}">${text(controlState.message)}</span>`
+            : '';
+    return `<div class="clan-bot-controls" data-clan-bot-controls="${escapeHtml(botId)}" role="group" aria-label="${text(`Bot controls for ${member.name}`)}"><div class="clan-bot-control-slot clan-bot-control-class-plan">${classPlanControl}${statusMarkup}</div></div>`;
+}
+
+function clanMemberRowMarkup(member, { playerManaged = false, includeLeaderCrown = true } = {}) {
+    const displayName = includeLeaderCrown && member.isLeader ? `♛ ${member.name}` : member.name;
+    const subtitleParts = [];
+    if (includeLeaderCrown && member.title) subtitleParts.push(text(member.title));
+    subtitleParts.push(text(member.className, 'Unknown class'));
+    if (includeLeaderCrown || (playerManaged && (member.isBot || member.kind === 'bot'))) {
+        subtitleParts.push(text(roleLabel(member.role || 'member')));
+    }
+    subtitleParts.push(`Lv ${number(member.level, '?')}`);
+    const rowButton = `
+        <button class="clan-member-row" type="button" data-clan-member-id="${escapeHtml(member.id)}" data-clan-member-kind="${escapeHtml(member.kind)}">
+            <span class="clan-member-main"><strong>${text(displayName)}</strong><span>${subtitleParts.join(' · ')}</span></span>
+            <span class="clan-member-state"><strong>${text(activityLabel(member.activity || member.phase), member.phase)}</strong><span>${text(member.region, 'Unknown location')}</span></span>
+        </button>`;
+    if (!playerManaged || (!member.isBot && member.kind !== 'bot')) return rowButton;
+    return `<div class="clan-member-item" role="listitem" data-clan-bot-item="${escapeHtml(member.id)}">${rowButton}${clanBotControlMarkup(member)}</div>`;
+}
+
+function applyClanBotControlResult(clanId, botId, result) {
+    const detail = state.clanDetail;
+    if (!detail || Number(detail.clan?.id || 0) !== Number(clanId)) return;
+    const id = Number(botId);
+    const patchMember = (member) => {
+        if (!member || Number(member.id) !== id) return member;
+        return {
+            ...member,
+            classPlan: result.classPlan ?? null,
+            classPlanEditable: typeof result.classPlanEditable === 'boolean' ? result.classPlanEditable : member.classPlanEditable,
+            role: result.role || member.role,
+            availableBranches: Array.isArray(result.availableBranches) ? result.availableBranches : member.availableBranches
+        };
+    };
+    if (Array.isArray(detail.members)) detail.members = detail.members.map(patchMember);
+    if (Array.isArray(detail.bots)) detail.bots = detail.bots.map(patchMember);
+    if (Array.isArray(detail.operation?.members)) {
+        detail.operation.members = detail.operation.members.map((member) => (
+            Number(member.characterId) === id && result.role ? { ...member, role: result.role } : member
+        ));
+    }
+}
+
+async function updateClanBotSettings(botId, rawClassPlan) {
+    const clanId = Number(state.clanDetail?.clan?.id || 0);
+    const id = Number(botId);
+    if (!clanId || !id || state.clanBotControlState?.[id]?.saving) return;
+    const classPlan = rawClassPlan === '' || rawClassPlan === null || rawClassPlan === undefined
+        ? null
+        : Number(rawClassPlan);
+    state.clanRequest += 1;
+    if (state.clanBotControlTimers?.[id]) {
+        window?.clearTimeout?.(state.clanBotControlTimers[id]);
+        delete state.clanBotControlTimers[id];
+    }
+    const requestSeq = (state.clanBotControlState?.[id]?.requestSeq || 0) + 1;
+    state.clanBotControlState = {
+        ...(state.clanBotControlState || {}),
+        [id]: { saving: true, status: 'saving', message: 'Saving…', requestSeq }
+    };
+    renderClanDetail();
+    try {
+        const response = await fetch(`/observer/api/clan/${encodeURIComponent(clanId)}/bots/${encodeURIComponent(id)}/settings`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ classPlan })
+        });
+        let result;
+        try {
+            result = await response.json();
+        } catch (_) {
+            if (response.status === 404) {
+                throw new Error('Bot controls are unavailable on the running server. Restart the server to load the update, then try again.');
+            }
+            throw new Error(`The server could not update bot settings${response.status ? ` (HTTP ${response.status})` : ''}. Try again.`);
+        }
+        if (Number(state.selectedClanId) !== clanId || state.clanBotControlState?.[id]?.requestSeq !== requestSeq) return;
+        if (!response.ok || !result?.ok) {
+            throw new Error(clanBotControlErrorMessage(result?.code, result?.error));
+        }
+        state.clanRequest += 1;
+        applyClanBotControlResult(clanId, id, result);
+        state.clanBotControlState = {
+            ...(state.clanBotControlState || {}),
+            [id]: {
+                saving: false,
+                status: 'success',
+                message: result.classPlan === null ? 'Auto' : 'Saved',
+                requestSeq
+            }
+        };
+        if (typeof window?.setTimeout === 'function') {
+            state.clanBotControlTimers[id] = window.setTimeout(() => {
+                if (state.clanBotControlState?.[id]?.requestSeq !== requestSeq) return;
+                delete state.clanBotControlTimers[id];
+                const next = { ...(state.clanBotControlState || {}) };
+                delete next[id];
+                state.clanBotControlState = next;
+                if (els.clansModal?.querySelector('.clan-bot-controls:focus-within')) {
+                    state.clanDetailDeferredRender = true;
+                } else {
+                    renderClanDetail();
+                }
+            }, 3500);
+        }
+        renderClanDetail();
+    } catch (error) {
+        if (Number(state.selectedClanId) !== clanId || state.clanBotControlState?.[id]?.requestSeq !== requestSeq) return;
+        state.clanBotControlState = {
+            ...(state.clanBotControlState || {}),
+            [id]: {
+                saving: false,
+                status: 'error',
+                message: error.message || 'Could not update bot settings',
+                requestSeq
+            }
+        };
+        renderClanDetail();
+    }
 }
 
 async function loadClanDetail(id, { updateRoute = true } = {}) {
@@ -1704,8 +1862,9 @@ async function loadClanDetail(id, { updateRoute = true } = {}) {
     } finally {
         if (requestId === state.clanRequest) {
             state.clanDetailLoading = false;
-            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within');
-            if (state.clanOrderDraft || editing) state.clanDetailDeferredRender = true;
+            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within');
+            const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
+            if (state.clanOrderDraft || editing || savingBotControl) state.clanDetailDeferredRender = true;
             else renderClans();
         }
     }
@@ -2141,6 +2300,7 @@ function closeClans({ updateRoute = true } = {}) {
     resetClanCrestDraft();
     resetClanCrestGeneration();
     resetClanOrderDraft();
+    resetClanBotControlState();
     if (updateRoute) { commitRoute({ name: 'world' }); setApplicationView({ name: 'world' }); }
 }
 
@@ -3939,6 +4099,11 @@ els.clansModal?.addEventListener('submit', (event) => {
 });
 
 els.clansModal?.addEventListener('change', (event) => {
+    const botClassSelect = event.target.closest('[data-clan-bot-class-plan]');
+    if (botClassSelect) {
+        updateClanBotSettings(botClassSelect.dataset.clanBotClassPlan, botClassSelect.value);
+        return;
+    }
     const input = event.target.closest('[data-clan-crest-file]');
     if (input) loadClanCrestFile(input.files?.[0]);
     const member = event.target.closest('[data-clan-order-member]');
@@ -3962,7 +4127,7 @@ els.clansModal?.addEventListener('change', (event) => {
 els.clansModal?.addEventListener('focusout', () => {
     requestAnimationFrame(() => {
         if (!state.clanDetailDeferredRender || state.clanOrderDraft) return;
-        if (els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within')) return;
+        if (els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within')) return;
         renderClanDetail();
     });
 });

@@ -22,9 +22,11 @@ const { createActorCollections } = require('./ActorCollections');
 const BotBrainContext = invoke('GameServer/Bot/AI/BotBrainContext');
 const DecisionEvents = invoke('GameServer/Bot/AI/DecisionEvents');
 const BotPersona = invoke('GameServer/Bot/AI/BotPersona');
+const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotServiceIdentity = invoke('GameServer/Bot/AI/BotServiceIdentity');
 const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
+const ClanBotControlService = invoke('GameServer/Clan/ClanBotControlService');
 const ClanCrestService = invoke('GameServer/Clan/ClanCrestService');
 const ClanCrestGeneration = invoke('GameServer/Clan/CrestGeneration/Runtime');
 const { monogramColors } = require('../GameServer/Clan/CrestGeneration/Monogram');
@@ -75,6 +77,7 @@ const snapshotCache = {
     bytes: 0,
     generatedAt: 0,
     inFlight: null,
+    invalidationVersion: 0,
     builds: 0,
     hits: 0
 };
@@ -880,7 +883,64 @@ function hotBotStatuses() {
         }]));
 }
 
-function compactClanMember(row, hotEntry = null, leaderId = 0) {
+function branchClassName(id) {
+    return className(id) || ClassProgression.getThirdClass(id)?.name || `Class ${id}`;
+}
+
+function buildAvailableBranches(currentClassId, reachableBranches = []) {
+    const current = normalizedClassId(currentClassId);
+    return (Array.isArray(reachableBranches) ? reachableBranches : []).map((rawTargetId) => {
+        const targetClassId = Number(rawTargetId);
+        const chain = ClassProgression.lineage(targetClassId);
+        const index = current === null ? -1 : chain.indexOf(current);
+        const steps = index >= 0 ? chain.slice(index + 1) : [targetClassId];
+        return {
+            targetClassId,
+            targetClassName: branchClassName(targetClassId),
+            path: steps.map(branchClassName).join(' → '),
+            role: BotRoles.inferRole(targetClassId)
+        };
+    });
+}
+
+function extractClanBotClassPlan(hotEntry, stats) {
+    const sessionControl = hotEntry?.session?.clanControl;
+    const coldSessionControl = hotEntry?.session?.coldLifeState?.stats?.clanControl;
+    const raw = sessionControl && Object.hasOwn(sessionControl, 'classPlan')
+        ? sessionControl.classPlan
+        : coldSessionControl && Object.hasOwn(coldSessionControl, 'classPlan')
+            ? coldSessionControl.classPlan
+            : stats?.clanControl?.classPlan;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function clanBotClassPlanView(currentClassId, classPlan = null) {
+    const options = ClanBotControlService.getClassPlanOptions(currentClassId);
+    const normalizedPlan = classPlan === null || classPlan === undefined || classPlan === ''
+        ? null
+        : (Number.isInteger(Number(classPlan)) && Number(classPlan) > 0 ? Number(classPlan) : null);
+    return {
+        classPlan: normalizedPlan,
+        classPlanEditable: Boolean(options.editable),
+        availableBranches: buildAvailableBranches(options.currentClassId, options.reachableBranches)
+    };
+}
+
+function invalidateClanBotCaches(characterId = null) {
+    cachedClanSnapshot.reset();
+    snapshotCache.json = null;
+    snapshotCache.etag = null;
+    snapshotCache.generatedAt = 0;
+    snapshotCache.inFlight = null;
+    snapshotCache.invalidationVersion += 1;
+    if (projectionRuntime.initialized && Number(characterId) > 0) {
+        projectionRuntime.pendingColdIds.add(Number(characterId));
+    }
+}
+
+function compactClanMember(row, hotEntry = null, leaderId = 0, options = {}) {
     const id = clanNumber(row.id);
     const stats = observerJson(row.statsJson);
     const isBot = Number(row.isBot) === 1;
@@ -896,6 +956,19 @@ function compactClanMember(row, hotEntry = null, leaderId = 0) {
     const inventory = InventorySummary.read(row.inventorySummary);
     const equipment = coldEquipmentValue({ inventory, stats });
     const online = !!hot || Number(row.isOnline) === 1 || String(row.phase || '') === 'hot';
+    const playerManagedBot = Boolean(options?.playerManaged && isBot);
+    const planView = playerManagedBot
+        ? clanBotClassPlanView(classId, extractClanBotClassPlan(hotEntry, stats))
+        : null;
+    const role = playerManagedBot
+        ? (hot?.role || stats.role || BotRoles.inferRole({
+            classId,
+            characterId: id,
+            accountName: row.accountName,
+            playerManagedClan: true,
+            stats: { ...stats, classId, clanId: clanNumber(row.clanId) }
+        }) || 'member')
+        : (hot?.role || stats.role || 'member');
     return {
         id,
         name: hot?.name || String(row.name || ''),
@@ -909,7 +982,8 @@ function compactClanMember(row, hotEntry = null, leaderId = 0) {
         classId,
         className: hot?.className || className(classId),
         ...race,
-        role: hot?.role || stats.role || 'member',
+        role,
+        ...(planView || {}),
         activity: hot?.intent || String(row.activity || (online ? 'online' : 'offline')),
         mode: hot?.mode || null,
         region: hot?.region || area?.name || row.currentRegion || row.homeRegion || null,
@@ -1047,7 +1121,12 @@ async function clanDetail(clanId) {
     `, [id]], 'observer:clan-detail');
     const leaderId = clanNumber(row[0]?.leaderId || overview.leaderId);
     const hot = hotBotStatuses();
-    const memberViews = members.map((member) => compactClanMember(member, hot.get(Number(member.id)), leaderId));
+    const memberViews = members.map((member) => compactClanMember(
+        member,
+        hot.get(Number(member.id)),
+        leaderId,
+        { playerManaged: Boolean(overview.playerManaged) }
+    ));
     const clanState = observerJson(row[0]?.stateJson);
     // The goal card and its durable carrier plan must describe the same
     // snapshot even if a clan action changed the goal during these reads.
@@ -2472,21 +2551,25 @@ function snapshotJson(now = Date.now()) {
     }
 
     if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) snapshotCache.builds += 1;
-    snapshotCache.inFlight = Promise.resolve()
+    const buildVersion = snapshotCache.invalidationVersion;
+    const pending = Promise.resolve()
         .then(() => snapshot())
         .then((data) => JSON.stringify(data))
         .then((json) => {
-            snapshotCache.json = json;
-            snapshotCache.generatedAt = Date.now();
-            snapshotCache.revision += 1;
-            snapshotCache.bytes = Buffer.byteLength(json);
-            snapshotCache.etag = `W/"world-${snapshotCache.revision}-${snapshotCache.bytes}"`;
+            if (snapshotCache.invalidationVersion === buildVersion) {
+                snapshotCache.json = json;
+                snapshotCache.generatedAt = Date.now();
+                snapshotCache.revision += 1;
+                snapshotCache.bytes = Buffer.byteLength(json);
+                snapshotCache.etag = `W/"world-${snapshotCache.revision}-${snapshotCache.bytes}"`;
+            }
             return json;
         })
         .finally(() => {
-            snapshotCache.inFlight = null;
+            if (snapshotCache.inFlight === pending) snapshotCache.inFlight = null;
         });
-    return snapshotCache.inFlight;
+    snapshotCache.inFlight = pending;
+    return pending;
 }
 
 async function botDetail(characterId) {
@@ -3054,6 +3137,87 @@ function handleClanOrderRoutes(request, response, url) {
     return false;
 }
 
+function clanBotControlMutationStatus(result) {
+    if (result?.ok) return 200;
+    const code = result?.code;
+    if (['loopback_only', 'target_not_player_managed', 'not_player_managed'].includes(code)) return 403;
+    if (['character_not_found', 'not_found', 'bot_life_state_missing', 'not_clan_member', 'not_member'].includes(code)) return 404;
+    if (['class_branch_locked', 'stale_snapshot', 'stale_revision'].includes(code)) return 409;
+    return 400;
+}
+
+async function updatePlayerManagedClanBotSettings(clanId, botId, payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !Object.hasOwn(payload, 'classPlan')) {
+        return { ok: false, code: 'invalid_control_patch' };
+    }
+    if (payload.classPlan !== null && (typeof payload.classPlan !== 'number' || !Number.isInteger(payload.classPlan))) {
+        return { ok: false, code: 'invalid_class_plan' };
+    }
+    const result = await ClanBotControlService.updateControl({
+        clanId: Number(clanId),
+        characterId: Number(botId),
+        patch: { classPlan: payload.classPlan }
+    });
+    if (!result?.ok) return result;
+
+    invalidateClanBotCaches(result.characterId);
+
+    const BotManager = invoke('GameServer/Bot/BotManager');
+    let currentClassId = BotManager.findSessionById(result.characterId)?.actor?.fetchClassId?.();
+    if (currentClassId === null || currentClassId === undefined) {
+        const [charRow] = await Database.execute([
+            'SELECT classId FROM characters WHERE id = ? LIMIT 1',
+            [result.characterId],
+            { read: true }
+        ], 'observer:clan-bot-class');
+        currentClassId = charRow?.classId;
+    }
+    if (currentClassId === null || currentClassId === undefined) {
+        const LifeState = invoke('GameServer/Bot/Population/BotLifeState');
+        currentClassId = LifeState.cachedState(result.characterId)?.stats?.classId;
+    }
+    const planView = clanBotClassPlanView(currentClassId, result.classPlan);
+    return {
+        ok: true,
+        clanId: result.clanId,
+        characterId: result.characterId,
+        changed: result.changed,
+        previousClassPlan: result.previousClassPlan,
+        classPlan: planView.classPlan,
+        classPlanEditable: planView.classPlanEditable,
+        role: result.role,
+        availableBranches: planView.availableBranches,
+        equipmentPlanCleared: result.equipmentPlanCleared,
+        simulationRevision: result.simulationRevision,
+        hotSynced: result.hotSynced
+    };
+}
+
+// Player-managed clan bot control settings. Returns true when it answered the request.
+function handleClanBotControlRoutes(request, response, url) {
+    const botSettingsMatch = url.pathname.match(/^\/observer\/api\/clan\/(\d+)\/bots\/(\d+)\/settings$/);
+    if (!botSettingsMatch) return false;
+    if (request.method !== 'POST') {
+        response.writeHead(405, { Allow: 'POST' });
+        response.end();
+        return true;
+    }
+    if (!loopbackRequest(request)) {
+        sendJson(response, { ok: false, code: 'loopback_only' }, 403);
+        return true;
+    }
+    const contentType = String(request.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+        sendJson(response, { ok: false, code: 'invalid_content_type' }, 415);
+        return true;
+    }
+    readJsonBody(request, 4096)
+        .then((payload) => updatePlayerManagedClanBotSettings(botSettingsMatch[1], botSettingsMatch[2], payload))
+        .then((result) => sendJson(response, result, clanBotControlMutationStatus(result)))
+        .catch((err) => sendJson(response, { ok: false, error: err.message }, err.statusCode || 500));
+    return true;
+}
+
 // Clan crest: read (GET), replace (POST) and delete (DELETE) on one path. Returns true when it answered the request.
 function handleClanCrest(request, response, url) {
     const generation = url.pathname.match(/^\/observer\/api\/clan\/(\d+)\/crest\/generate$/);
@@ -3222,6 +3386,7 @@ function route(request, response) {
     if (serveKnowledgeReads(response, url)) return;
     if (serveChangesAndClanReads(request, response, url)) return;
     if (handleClanOrderRoutes(request, response, url)) return;
+    if (handleClanBotControlRoutes(request, response, url)) return;
     if (handleClanCrest(request, response, url)) return;
     if (serveDetailReads(request, response, url)) return;
     if (serveStatic(request, response, url)) return;
@@ -3257,6 +3422,9 @@ const WorldObserverServer = {
     clanOrderItems,
     createPlayerManagedClanOrder,
     transitionPlayerManagedClanOrder,
+    clanBotClassPlanView,
+    invalidateClanBotCaches,
+    updatePlayerManagedClanBotSettings,
     compactItem,
     itemIconFilePath,
     knowledgeBaseService,

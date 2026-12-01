@@ -139,6 +139,34 @@ async function expectFile(url, contentType, includes) {
     await expectExact('POST', '/observer/api/clan/1/orders/2/pause', jsonReply(400, { ok: false, error: JSON_PARSE_ERROR }), { body: '{bad' });
     await expectExact('POST', '/observer/api/clan/1/orders/2/pause', jsonReply(413, { ok: false, error: 'Request body is too large' }), { body: 'x'.repeat(20000) });
 
+    // Clan bot control settings: method, loopback, content-type, size limit and payload validation before DB calls.
+    const botSettings = '/observer/api/clan/1/bots/2/settings';
+    await expectExact('GET', botSettings, methodNotAllowed('POST'));
+    await expectExact('POST', botSettings, jsonReply(403, { ok: false, code: 'loopback_only' }), {
+        body: '{"classPlan":null}',
+        address: '10.0.0.1',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(415, { ok: false, code: 'invalid_content_type' }), {
+        body: '{"classPlan":null}'
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, error: JSON_PARSE_ERROR }), {
+        body: '{bad',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(413, { ok: false, error: 'Request body is too large' }), {
+        body: 'x'.repeat(5000),
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_control_patch' }), {
+        body: '{}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_class_plan' }), {
+        body: '{"classPlan":"bad"}',
+        headers: { 'content-type': 'application/json' }
+    });
+
     // Clan crest: three methods on one path.
     await expectExact('PUT', '/observer/api/clan/1/crest', methodNotAllowed('GET, POST, DELETE'));
     await expectExact('POST', '/observer/api/clan/1/crest', jsonReply(400, { ok: false, code: 'invalid_crest_pixels' }), { body: '{}' });

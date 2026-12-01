@@ -106,6 +106,27 @@
             direct_drop: 'Direct drop',
             farm: 'Farming',
             market: 'Market'
+        }),
+        botControl: Object.freeze({
+            loopback_only: 'Bot controls can only be changed from the host machine',
+            invalid_content_type: 'Invalid request format',
+            invalid_target: 'Invalid clan or bot selected',
+            invalid_control_patch: 'No valid bot settings were provided',
+            target_not_player_managed: 'Only bots in a player-managed clan can be configured',
+            not_player_managed: 'Only bots in a player-managed clan can be configured',
+            character_not_found: 'Bot not found',
+            not_found: 'Bot not found',
+            not_clan_member: 'This bot is no longer a member of the clan',
+            not_member: 'This bot is no longer a member of the clan',
+            target_not_bot: 'Only clan bots can be configured here',
+            not_bot: 'Only clan bots can be configured here',
+            bot_life_state_missing: 'Bot simulation state is unavailable',
+            invalid_current_class: 'Bot class could not be recognized',
+            invalid_class_plan: 'Choose a valid class branch or Auto',
+            unreachable_class_plan: 'This class branch is not reachable from the bot’s current class',
+            class_branch_locked: 'Class branch is locked after the 2nd class transfer',
+            stale_snapshot: 'Bot state changed while saving. Try again',
+            stale_revision: 'Bot state changed while saving. Try again'
         })
     });
 
