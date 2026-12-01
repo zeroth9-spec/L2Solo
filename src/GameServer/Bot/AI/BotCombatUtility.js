@@ -231,6 +231,9 @@ function evaluateCandidate(bot, target, skill, role, policy = {}, plannedCharges
     // effect power as damage made mages spam Sleep/Root until their MP ran out.
     if (skill.fetchSkillType() === C4SkillRules.EFFECT && semantic.effectType === 'debuff') return null;
 
+    const isSupportRole = role === 'healer' || role === 'buffer' || Roles.isHealer(bot) || Roles.canBuff(bot);
+    if (policy.supportOnly === true && isSupportRole) return reject('support_only');
+
     // The cold combat adapter has no backpack. Live casts still recheck
     // stock when they land in case the item was spent after planning.
     if (bot.backpack?.fetchItemFromSelfId && !hasRequiredSkillItems(bot, skill)) return reject('missing_skill_items');
@@ -253,6 +256,20 @@ function evaluateCandidate(bot, target, skill, role, policy = {}, plannedCharges
     const classProfile = policy.classProfile || ClassPolicy.profileFor(bot, policy);
     const reserve = ClassPolicy.offensiveMpReserve(classProfile, role, !!policy.pvp);
     if (cost > mp || (mp - cost) / maxMp < reserve) return reject('mp_budget');
+    if (policy.spoilFirst === true && policy.pvp !== true && (role === 'spoiler' || Roles.isSpoiler(bot))) {
+        const spoilSkill = bot.skillset?.fetchSkill?.(254);
+        const sweepSkill = bot.skillset?.fetchSkill?.(42);
+        const SpoilSweep = invoke('GameServer/Npc/SpoilSweep');
+        const targetSpoiled = !!target?.model?.spoil?.spoiled;
+        const targetSpoilable = target ? SpoilSweep.hasSpoils(target) : false;
+        const reservedMp = (spoilSkill && !targetSpoiled && targetSpoilable
+            ? Math.max(0, Number(spoilSkill.fetchConsumedMp?.() || 0))
+            : 0)
+            + (sweepSkill && (targetSpoiled || targetSpoilable)
+                ? Math.max(0, Number(sweepSkill.fetchConsumedMp?.() || 0))
+                : 0);
+        if (reservedMp > 0 && mp - cost < reservedMp) return reject('spoil_mp_reserve');
+    }
 
     const distance = distance2d(bot, target);
     const approachDistance = mageSpell ? Math.max(0, distance - range) : 0;

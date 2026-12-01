@@ -53,13 +53,17 @@ function experienceTable(table = DataCache.experience) {
     return table;
 }
 
-function maximumAllowedExperience(config = options.default, table = DataCache.experience) {
+function maximumAllowedExperienceForLevel(level, table = DataCache.experience) {
     const experience = experienceTable(table);
-    const levelCap = effectiveLevelCap(config);
-    if (levelCap >= experience.length) {
-        throw new Error(`Experience table has no upper boundary for level ${levelCap}`);
+    const parsed = Math.max(1, Math.floor(Number(level) || 1));
+    if (parsed >= experience.length) {
+        throw new Error(`Experience table has no upper boundary for level ${parsed}`);
     }
-    return Math.max(0, Number(experience[levelCap]) - 1);
+    return Math.max(0, Number(experience[parsed]) - 1);
+}
+
+function maximumAllowedExperience(config = options.default, table = DataCache.experience) {
+    return maximumAllowedExperienceForLevel(effectiveLevelCap(config), table);
 }
 
 function clampTotalExperience(totalExp, config = options.default, table = DataCache.experience) {
@@ -79,6 +83,32 @@ function applyAward(currentExp, requestedExp, config = options.default, table = 
     };
 }
 
+function applyAwardWithLevelLock(currentExp, requestedExp, levelLock, config = options.default, table = DataCache.experience) {
+    if (levelLock === null || levelLock === undefined) {
+        return applyAward(currentExp, requestedExp, config, table);
+    }
+    const current = Math.max(0, Number(currentExp) || 0);
+    const requested = Math.max(0, Number(requestedExp) || 0);
+    const effectiveLock = Math.max(1, Math.min(Math.floor(Number(levelLock) || 1), effectiveLevelCap(config)));
+    const lockMaxExp = maximumAllowedExperienceForLevel(effectiveLock, table);
+    if (current >= lockMaxExp) {
+        return {
+            requested,
+            accepted: 0,
+            discarded: requested,
+            totalExp: current
+        };
+    }
+    const totalExp = Math.min(current + requested, lockMaxExp);
+    const accepted = Math.max(0, totalExp - current);
+    return {
+        requested,
+        accepted,
+        discarded: Math.max(0, requested - accepted),
+        totalExp
+    };
+}
+
 function levelForExperience(totalExp, fallback = 1, config = options.default, table = DataCache.experience) {
     const experience = experienceTable(table);
     const cap = effectiveLevelCap(config);
@@ -87,6 +117,19 @@ function levelForExperience(totalExp, fallback = 1, config = options.default, ta
         if (value >= Number(experience[level - 1] || 0)) return level;
     }
     return Math.max(1, Math.min(cap, Number(fallback) || 1));
+}
+
+function resolveLevelWithLock(totalExp, currentLevel, levelLock, config = options.default, table = DataCache.experience) {
+    const level = Math.max(1, Number(currentLevel) || 1);
+    if (levelLock === null || levelLock === undefined) {
+        return levelForExperience(totalExp, level, config, table);
+    }
+    const effectiveLock = Math.max(1, Math.min(Math.floor(Number(levelLock) || 1), effectiveLevelCap(config)));
+    if (level >= effectiveLock) {
+        return level;
+    }
+    const natural = levelForExperience(totalExp, level, config, table);
+    return Math.max(level, Math.min(natural, effectiveLock));
 }
 
 function isAtContentCap(subject, config = options.default, table = DataCache.experience) {
@@ -104,8 +147,11 @@ module.exports = {
     effectiveLevelCap,
     clampLevel,
     maximumAllowedExperience,
+    maximumAllowedExperienceForLevel,
     clampTotalExperience,
     applyAward,
+    applyAwardWithLevelLock,
     levelForExperience,
+    resolveLevelWithLock,
     isAtContentCap
 };

@@ -105,7 +105,7 @@ function partyLean(state) {
 // each level's end), 0 at the level cap.
 function remainingExp(state) {
     const level = Math.floor(Number(state.level) || 1);
-    if (level >= invoke('GameServer/Progression/ProgressionCap').effectiveLevelCap()) return 0;
+    if (level >= invoke('GameServer/Clan/ClanBotControlPolicy').effectiveLevelCap(state)) return 0;
     const table = invoke('GameServer/DataCache').experience;
     return Math.max(0, Number(table?.[level]) - positive(state.stats?.exp ?? state.exp)) || 0;
 }

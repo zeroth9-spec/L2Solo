@@ -109,6 +109,7 @@ function clearTacticalState(session) {
     session.retreatProgress = undefined;
     session.retreatFailure = undefined;
     session.spoilAttemptedTargetId = undefined;
+    session.spoilAttemptCount = 0;
     session.sweepAttemptedTargetId = undefined;
 }
 
@@ -159,12 +160,20 @@ function targetIsDead(target) {
     return target?.isDead?.() === true || target?.state?.fetchDead?.() === true;
 }
 
-function trySpoil(session, bot, npc, Generics) {
+const SPOIL_FIRST_MAX_ATTEMPTS = 3;
+
+function trySpoil(session, bot, npc, Generics, { spoilFirst = false } = {}) {
     if (!session || !bot || !npc || !BotRoles.isSpoiler(bot) || targetIsDead(npc)) return false;
     if (npc.fetchAttackable?.() !== true) return false;
+    if (npc.model?.spoil?.spoiled) return false;
 
     const targetId = targetIdOf(npc);
-    if (!targetId || session.spoilAttemptedTargetId === targetId) return false;
+    if (!targetId) return false;
+    const maxAttempts = spoilFirst ? SPOIL_FIRST_MAX_ATTEMPTS : 1;
+    const attempts = session.spoilAttemptedTargetId === targetId
+        ? Number(session.spoilAttemptCount || 1)
+        : 0;
+    if (attempts >= maxAttempts) return false;
 
     const skill = bot.skillset?.fetchSkill?.(SPOIL_SKILL_ID);
     if (!skill || !canPaySkill(bot, skill) || bot.canUseSkill?.(skill) === false
@@ -173,6 +182,7 @@ function trySpoil(session, bot, npc, Generics) {
     // for its MP. That lasts the whole encounter: no second look at the rewards.
     if (!SpoilSweep.hasSpoilList(npc)) {
         session.spoilAttemptedTargetId = targetId;
+        session.spoilAttemptCount = SPOIL_FIRST_MAX_ATTEMPTS;
         return false;
     }
 
@@ -180,12 +190,15 @@ function trySpoil(session, bot, npc, Generics) {
     // preflight gates pass, so a bot that recovers MP or leaves reuse can try
     // Spoil again before the same mob dies.
     session.spoilAttemptedTargetId = targetId;
+    session.spoilAttemptCount = attempts + 1;
     session.lastCombatDecision = {
         action: 'cast_spoil',
         role: 'spoiler',
         skillId: Number(skill.fetchSelfId?.() || SPOIL_SKILL_ID),
         skillName: skill.fetchName?.() || 'Spoil',
         targetId,
+        spoilFirst: spoilFirst === true,
+        attempt: session.spoilAttemptCount,
         at: Date.now()
     };
     Generics.skillExec(session, bot, { id: targetId, selfId: SPOIL_SKILL_ID, ctrl: true });
@@ -786,6 +799,14 @@ const BotAI = {
         const role = BotRoles.combatRoleFor(bot);
         const conserveArcherSkills = PartyArcherCombatPolicy.conserveSkills(session, bot, npc, { ...options, role });
         const basicAttackOnly = options.basicAttackOnly || conserveArcherSkills;
+        const combatPolicy = {
+            ...HotBotPolicyOverlay.combatPolicy(session),
+            ...(typeof options.party === 'boolean' ? { party: options.party } : {}),
+            pvp: options.pvp === true,
+            avoidAreaDamage: options.avoidAreaDamage === true || (
+                (allowedPlayerPartyRaid || allowedBotClanRaid) && BotRaidSafety.hasControlledRaidMinion(npc)
+            )
+        };
         // A potion is a survival action for a fight already in progress, not
         // routine topping-off. The policy also blocks repeats for the same
         // target and while a previous potion HoT remains active.
@@ -797,7 +818,12 @@ const BotAI = {
             && SoloSelfHeal.tryInFight(session, bot, npc, Generics)) {
             return true;
         }
-        if (!basicAttackOnly && trySpoil(session, bot, npc, Generics)) {
+        if (combatPolicy.spoilFirst === true && !options.pvp && BotRoles.isSpoiler(bot)
+            && invoke('GameServer/Bot/AI/PendingSweep').tick(session, bot, Generics, this, Date.now(), { spoilFirst: true })) {
+            return true;
+        }
+        if ((!basicAttackOnly || (combatPolicy.spoilFirst === true && !options.pvp))
+            && trySpoil(session, bot, npc, Generics, { spoilFirst: combatPolicy.spoilFirst === true })) {
             return true;
         }
         if (BotRangedCombatPositioning.reposition(session, bot, npc, { role })) {
@@ -829,14 +855,6 @@ const BotAI = {
         // Support controllers may reserve MP instead of casting offensively.
         // Staff casters may then assist only with a cheap melee finisher;
         // melee support classes retain their normal weapon fallback.
-        const combatPolicy = {
-            ...HotBotPolicyOverlay.combatPolicy(session),
-            ...(typeof options.party === 'boolean' ? { party: options.party } : {}),
-            pvp: options.pvp === true,
-            avoidAreaDamage: options.avoidAreaDamage === true || (
-                (allowedPlayerPartyRaid || allowedBotClanRaid) && BotRaidSafety.hasControlledRaidMinion(npc)
-            )
-        };
         // Bot casts use the internal SkillExec path and therefore do not pass
         // through the packet-level SkillRequest control-effect gate.
         const summonAction = basicAttackOnly || !canCast
@@ -1012,6 +1030,10 @@ const BotAI = {
 
     summarizeStatus(session) {
         return BotStatus.summarize(this.getStatus(session));
+    },
+
+    trySpoil(session, bot, npc, Generics, options) {
+        return trySpoil(session, bot, npc, Generics, options);
     },
 
     trySweep(session, bot, npc, Generics) {

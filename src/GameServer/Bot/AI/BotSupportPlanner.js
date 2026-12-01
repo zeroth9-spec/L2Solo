@@ -64,6 +64,7 @@ const INDIVIDUAL_BUFF_TARGET_ROLES = {
 function supportSkills(actor) {
     const skills = actor?.skillset?.fetchSkills?.() || actor?.skillset?.skills || [];
     const overlay = HotBotPolicyOverlay.get(actor?.session);
+    const buffMode = HotBotPolicyOverlay.combatPolicy(actor?.session).buffMode;
     const excluded = new Set(overlay?.buffPolicy?.excluded || []);
     return skills
         .filter((skill) => skill && !skill.fetchPassive?.())
@@ -80,6 +81,7 @@ function supportSkills(actor) {
                 semantic?.effectType === 'buff' &&
                 !EXCLUDED_PARTY_BUFF_EFFECTS.has(semantic.effect) &&
                 !excluded.has(effect) &&
+                BuffLoadout.allowedByBuffMode(skill, buffMode) &&
                 // The current policy is deny-by-exception. Ignore the legacy
                 // `allowed` field so one old `allow` command cannot turn the
                 // whole support package exclusive.
@@ -221,6 +223,7 @@ function actorSupportStateKey(actor) {
         actor?.state?.fetchDead?.() ? 1 : 0,
         Number(actor?.fetchMp?.() || 0),
         isBusy(actor) ? 1 : 0,
+        HotBotPolicyOverlay.combatPolicy(actor?.session).buffMode,
         effects,
         reservations
     ].join(':');
@@ -283,6 +286,9 @@ function planningEffects(target, planning = null) {
 function isUsefulForTarget(target, skill, provider = null, context = {}, planning = null) {
     const semantic = skill?.fetchSemantic?.() || {};
     if (!Intent.alive(target)) return false;
+    if (provider && !BuffLoadout.allowedByBuffMode(skill, HotBotPolicyOverlay.combatPolicy(provider?.session).buffMode)) {
+        return false;
+    }
     if (skill?.fetchTargetKind?.() === 'ally' && !partyAuraRecipients([], provider, skill, planning).includes(target)) return false;
     if (!situationalBuffUseful(semantic.effect, context)) return false;
     if (!BuffLoadout.useful(target,skill,context)) return false;
@@ -938,5 +944,6 @@ module.exports = {
     nextAction,
     nextPartyAction: (members, providers, options) => nextAction(null, members, providers, options),
     canPlanSupportAction,
-    rebuffRequest
+    rebuffRequest,
+    invalidatePartyActionCache
 };

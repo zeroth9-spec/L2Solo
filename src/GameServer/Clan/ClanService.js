@@ -180,11 +180,14 @@ function clearSessionClanControl(actorOrId) {
         : onlineSessionByActorId(typeof actorOrId === 'object' ? actorOrId.fetchId?.() : actorOrId);
     if (!session) return;
     delete session.clanControl;
+    delete session.playerManagedClan;
     for (const key of ['coldLifeState', 'coldCraftState']) {
         if (!session[key]?.stats) continue;
         const stats = { ...session[key].stats, clanId: 0 };
         delete stats.clanControl;
-        session[key] = { ...session[key], stats };
+        const next = { ...session[key], stats };
+        delete next.playerManagedClan;
+        session[key] = next;
     }
 }
 

@@ -628,6 +628,11 @@ const BotManager = {
                         session.clanControl = botData.coldLifeState?.stats?.clanControl
                             ? { ...botData.coldLifeState.stats.clanControl }
                             : null;
+                        session.playerManagedClan = botData.coldLifeState?.playerManagedClan !== undefined
+                            ? botData.coldLifeState.playerManagedClan
+                            : (session.clanControl && Database.isReady?.()
+                                ? Database.isPlayerManagedClanSync(botData.coldLifeState?.stats?.clanId || 0)
+                                : undefined);
                         session.activationEconomyDecision = botData.economyDecision || null;
                         session.populationLocationPolicy = botData.populationLocationPolicy || 'return';
                         if (botData.spawnReady !== false) {

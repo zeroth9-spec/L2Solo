@@ -2856,8 +2856,13 @@ const BotLifeState = {
         // the real now. A far step resolved as of its due, ahead of now
         // (ColdSimulationKernel stepLeadMs), names the real now here.
         const writtenAt = Math.ceil(Number(options.writtenAt || timestamp));
-        const experienceAward = ProgressionCap.applyAward(state.exp, result.materialize?.exp);
-        const progressionLevel = ProgressionCap.levelForExperience(experienceAward.totalExp, Number(state.level || 1));
+        const levelLock = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveLevelLock(state);
+        const experienceAward = levelLock !== null
+            ? ProgressionCap.applyAwardWithLevelLock(state.exp, result.materialize?.exp, levelLock)
+            : ProgressionCap.applyAward(state.exp, result.materialize?.exp);
+        const progressionLevel = levelLock !== null
+            ? ProgressionCap.resolveLevelWithLock(experienceAward.totalExp, Number(state.level || 1), levelLock)
+            : ProgressionCap.levelForExperience(experienceAward.totalExp, Number(state.level || 1));
         let progressionState = { ...state, exp: experienceAward.totalExp, level: progressionLevel };
         const nextDeathsForPenalty = Number(result.patch?.deathCount ?? state.stats?.deaths ?? 0);
         const newDeath = (result.patch?.activity === 'dead' || result.debug?.died === true)
@@ -3911,7 +3916,12 @@ const BotLifeState = {
         cache.set(snapshot.characterId, snapshot);
         const session = invoke('GameServer/Bot/BotManager').findSessionById?.(snapshot.characterId);
         if (session) {
-            if (!snapshot.stats?.clanControl) delete session.clanControl;
+            if (!snapshot.stats?.clanControl) {
+                delete session.clanControl;
+                delete session.playerManagedClan;
+            } else if (snapshot.playerManagedClan !== undefined) {
+                session.playerManagedClan = snapshot.playerManagedClan;
+            }
             for (const key of ['coldLifeState', 'coldCraftState']) {
                 if (!session[key]?.stats) continue;
                 const nextStats = {
@@ -3921,7 +3931,10 @@ const BotLifeState = {
                 };
                 if (snapshot.stats?.clanControl) nextStats.clanControl = { ...snapshot.stats.clanControl };
                 else delete nextStats.clanControl;
-                session[key] = { ...session[key], stats: nextStats };
+                const nextState = { ...session[key], stats: nextStats };
+                if (!snapshot.stats?.clanControl) delete nextState.playerManagedClan;
+                else if (snapshot.playerManagedClan !== undefined) nextState.playerManagedClan = snapshot.playerManagedClan;
+                session[key] = nextState;
             }
         }
         notifyColdSnapshot(snapshot, 'clan_membership', { critical: true });

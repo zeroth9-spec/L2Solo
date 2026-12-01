@@ -167,7 +167,7 @@ function stageHours(state, expPerHour, persona) {
     const Cap = invoke('GameServer/Progression/ProgressionCap');
     const level = positive(state.level) || 1;
     const stage = Learning.stages().find(row => row.grade === Learning.gradeOfLevel(level));
-    const cap = Cap.effectiveLevelCap();
+    const cap = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveLevelCap(state);
     if (level >= cap) return 1 + 24 * trait(persona, 'commitment');
     const end = Math.min(cap, stage.maxLevel + 1);
     const remaining = Math.max(0, Number(Data.experience[end - 1]) - positive(state.stats?.exp ?? state.exp));

@@ -29,14 +29,16 @@ function prune(session, bot, now = Date.now()) {
     if (!pending.size) delete session.pendingSweeps;
 }
 
-function canStart(session, bot) {
+function canStart(session, bot, options = {}) {
+    const spoilFirst = options.spoilFirst === true;
     if (bot.isDead?.() || bot.state?.fetchDead?.() || bot.state?.fetchSeated?.()
         || bot.state?.fetchHits?.() || bot.state?.fetchCasts?.() || bot.state?.fetchTowards?.()
         || session.pendingPathRequest || session.pvpDefense || session.pvpEncounter
         || session.pvpAggressors?.size || session.spotRelocation || session.pendingTownTrip
         || (session.plan && !['hunting', 'following'].includes(session.plan))) return false;
     if (!invoke('GameServer/Effects/EffectRestrictions').canCast(bot)) return false;
-    if (bot.fetchMaxHp && bot.fetchHp() / Math.max(1, bot.fetchMaxHp()) < 0.35) return false;
+    if (bot.fetchMaxHp && bot.fetchHp() / Math.max(1, bot.fetchMaxHp()) < (spoilFirst ? 0.45 : 0.35)) return false;
+    if (spoilFirst) return true;
     const awareness = invoke('GameServer/Bot/AI/PartyAwareness');
     if (bot.fetchLocX && bot.fetchLocY && awareness.npcThreateningActor(session)) return false;
     const leader = session.followPlayerSession || (session.hotBackgroundPartyId
@@ -50,13 +52,13 @@ function yieldToDefense(session, bot) {
         && !bot.state?.fetchCasts?.()) bot.automation.abortAll(bot);
 }
 
-function tick(session, bot, Generics, AI, now = Date.now()) {
+function tick(session, bot, Generics, AI, now = Date.now(), options = {}) {
     prune(session, bot, now);
     if (!session.pendingSweeps) return false;
     // Called after emergency actions. Reserve an existing sweep approach/cast
     // until it finishes; never restart its timer on every ordinary AI tick.
     if (bot.state?.fetchCasts?.() || bot.state?.fetchTowards?.() || session.pendingPathRequest) return true;
-    if (!canStart(session, bot)) return false;
+    if (!canStart(session, bot, options)) return false;
     for (const [id, entry] of session.pendingSweeps) {
         const skill = bot.skillset.fetchSkill(42);
         if (bot.fetchMp() < skill.fetchConsumedMp() || bot.canUseSkill?.(skill) === false) return false;

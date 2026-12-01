@@ -2901,11 +2901,16 @@ const BackgroundResolver = {
         // supply, the kills, the wallet). Each part is read again only when a fight moved its
         // input. Returns what ended it ('level' or the situation's name), null to go on.
         const level = Number(state.level || 1);
+        const levelLock = invoke('GameServer/Clan/ClanBotControlPolicy').effectiveLevelLock(state);
+        const canLevelUp = levelLock === null || level < levelLock;
         const nextLevelExp = Number(DataCache.experience?.[level]);
         let start = null, facts = null, marks = null;
         const roundEnds = () => {
-            if (Number(state.exp || 0) + materialize.exp >= nextLevelExp && ProgressionCap.levelForExperience(
-                ProgressionCap.applyAward(state.exp, materialize.exp).totalExp, level) > level) return 'level';
+            if (canLevelUp && Number(state.exp || 0) + materialize.exp >= nextLevelExp && ProgressionCap.resolveLevelWithLock(
+                ProgressionCap.applyAwardWithLevelLock(state.exp, materialize.exp, levelLock).totalExp,
+                level,
+                levelLock
+            ) > level) return 'level';
             const Situations = invoke('GameServer/Bot/Situations');
             start ||= Situations.roundFacts(state);
             const now = { spent: shotActions + potionsUsed, items: materialize.items.length, adena: materialize.adena };

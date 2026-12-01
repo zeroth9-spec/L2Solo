@@ -10,6 +10,15 @@ const MAX_SKILL_PRIORITIES = 12;
 const MAX_SKILL_WEIGHT = 50;
 const MAX_BUFF_POLICIES = 24;
 const STANCES = new Set(['balanced', 'aggressive', 'defensive', 'ranged']);
+const BUFF_MODES = new Set(['auto', 'physical', 'magic', 'minimal']);
+
+function clanBotControlPolicy() {
+    return invoke('GameServer/Clan/ClanBotControlPolicy');
+}
+
+function clanCombatPolicy(session) {
+    return clanBotControlPolicy().effectiveCombatPolicy(session);
+}
 
 function now() {
     return Date.now();
@@ -169,10 +178,14 @@ function clearForPartyDetach(session) {
 
 function combatPolicy(session) {
     const overlay = get(session);
+    const base = clanCombatPolicy(session);
     return {
         skillPriorities: { ...(overlay?.skillPriorities || {}) },
         party: session?.partyCompanion === true || !!session?.hotBackgroundPartyId,
-        stance: overlay?.combatStance || 'balanced'
+        stance: overlay?.combatStance || base.combatStance || 'balanced',
+        buffMode: base.buffMode,
+        supportOnly: base.supportOnly,
+        spoilFirst: base.spoilFirst
     };
 }
 
@@ -201,7 +214,9 @@ module.exports = {
     DEFAULT_TTL_MS,
     MAX_SKILL_WEIGHT,
     MAX_BUFF_POLICIES,
+    BUFF_MODES: [...BUFF_MODES],
     STANCES: [...STANCES],
+    clanCombatPolicy,
     clear,
     clearForCold,
     clearForDeath,

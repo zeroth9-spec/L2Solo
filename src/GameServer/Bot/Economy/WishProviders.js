@@ -1305,7 +1305,7 @@ function buildProjection(state, ctx, deps) {
     // taken alone (an outleveled or disappointing spot) moves the bot without a build, and
     // an answer naming none sends it to no table row its decision passed over.
     const huntSpot = spotId => ctx.hunt.solo ? {} : { spotId };
-    if (!progression.required && ctx.hunt.expPerHour > 0 && state.level < invoke('GameServer/Progression/ProgressionCap').effectiveLevelCap()) {
+    if (!progression.required && ctx.hunt.expPerHour > 0 && state.level < invoke('GameServer/Clan/ClanBotControlPolicy').effectiveLevelCap(state)) {
         root({ key: `level:${state.level + 1}`, need: 'power', object: { level: state.level + 1 },
             valueHours: powerWeight, price: 0, paths: [{ kind: 'experience', activity: 'hunting',
                 ...huntSpot(ctx.hunt.progressSpotId || ctx.bestSpotId), costHours: 1, riskHours: ctx.expectedDeathHours }] });

@@ -5,6 +5,7 @@ const ProgressionRates = invoke('GameServer/ProgressionRates');
 const Karma = invoke('GameServer/Karma');
 const EffectStats = invoke('GameServer/Effects/EffectStats');
 const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
+const ClanBotControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
 
 function resolveLevel(totalExp, maxLevel, experience) {
     const contentCap = Math.min(Number(maxLevel) || 1, ProgressionCap.contentCap());
@@ -20,7 +21,10 @@ function experienceReward(session, actor, exp, sp) {
     exp = Math.max(0, Math.round(exp * rates.exp * EffectStats.multiplier(actor, 'expMul')));
     sp = Math.max(0, Math.round(sp * rates.sp));
 
-    const award = ProgressionCap.applyAward(actor.fetchExp(), exp);
+    const levelLock = ClanBotControlPolicy.effectiveLevelLock(session, actor);
+    const award = levelLock !== null
+        ? ProgressionCap.applyAwardWithLevelLock(actor.fetchExp(), exp, levelLock)
+        : ProgressionCap.applyAward(actor.fetchExp(), exp);
     const totalExp = award.totalExp;
     const totalSp = actor.fetchSp() + sp;
 
@@ -33,10 +37,12 @@ function experienceReward(session, actor, exp, sp) {
     }
     ConsoleText.transmit(session, ConsoleText.caption.earnedExpAndSp, [{ kind: ConsoleText.kind.number, value: award.accepted }, { kind: ConsoleText.kind.number, value: sp }]);
 
-    const resolvedLevel = ProgressionCap.levelForExperience(totalExp, actor.fetchLevel());
+    const resolvedLevel = levelLock !== null
+        ? ProgressionCap.resolveLevelWithLock(totalExp, actor.fetchLevel(), levelLock)
+        : ProgressionCap.levelForExperience(totalExp, actor.fetchLevel());
     if (resolvedLevel && resolvedLevel > actor.fetchLevel()) {
         invoke(path.actor).levelUp(session, actor, resolvedLevel);
-    } else if (resolvedLevel && resolvedLevel < actor.fetchLevel()
+    } else if (levelLock === null && resolvedLevel && resolvedLevel < actor.fetchLevel()
         && actor.fetchLevel() > ProgressionCap.effectiveLevelCap()) {
         actor.setLevel(resolvedLevel);
         invoke(path.actor).calculateStats(session, actor);

@@ -2,6 +2,8 @@
 
 const Database = invoke('Database');
 const ClassProgression = invoke('GameServer/ClassProgression');
+const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
+const ClanBotControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
 const BotLifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const BotManager = invoke('GameServer/Bot/BotManager');
 const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
@@ -23,9 +25,23 @@ function getClassPlanOptions(currentClassId) {
     };
 }
 
+function getControlOptions(currentClassId, currentLevel = 1) {
+    const classOptions = getClassPlanOptions(currentClassId);
+    const effectiveCap = ProgressionCap.effectiveLevelCap();
+    const minLevelLock = Math.max(1, Math.min(effectiveCap, Math.floor(Number(currentLevel) || 1)));
+    return {
+        ...classOptions,
+        minLevelLock,
+        maxLevelLock: effectiveCap,
+        combatStances: [...ClanBotControlPolicy.COMBAT_STANCES],
+        buffModes: [...ClanBotControlPolicy.BUFF_MODES]
+    };
+}
+
 function syncHotSession(session, result) {
     if (!session) return false;
     session.clanControl = { ...result.clanControl };
+    session.playerManagedClan = true;
     const revision = Math.max(0, Number(result.row?.simulationRevision || 0));
     for (const key of ['coldLifeState', 'coldCraftState']) {
         const state = session[key];
@@ -44,6 +60,7 @@ function syncHotSession(session, result) {
         session[key] = {
             ...state,
             ...(party ? { party } : {}),
+            playerManagedClan: true,
             stats,
             simulation: { ...(state.simulation || {}), revision }
         };
@@ -51,29 +68,43 @@ function syncHotSession(session, result) {
     if (session.botStatus) {
         session.botStatus = { ...session.botStatus, role: result.role };
     }
+    try {
+        invoke('GameServer/Bot/AI/BotSupportPlanner').invalidatePartyActionCache?.();
+    } catch (_) {
+        // Ignore if support planner is unavailable in isolated unit contexts.
+    }
     BotLifeState.notifyNearFacts(session, 'clan_bot_control');
     return true;
 }
 
-async function setClassPlan({ clanId, characterId, classPlan } = {}) {
+async function updateControl({ clanId, characterId, patch } = {}) {
     const clan = Number(clanId);
     const id = Number(characterId);
     if (!Number.isInteger(clan) || clan <= 0 || !Number.isInteger(id) || id <= 0) {
         return { ok: false, code: 'invalid_target' };
     }
+    const patchValidation = ClanBotControlPolicy.validatePatchStructure(patch);
+    if (!patchValidation.ok) {
+        return { ok: false, code: patchValidation.code };
+    }
 
     return BotLifeState.serializeClanLevelUp(id, async () => {
+        const existingSession = BotManager.findSessionById(id);
+        const liveLevel = Number(existingSession?.actor?.fetchLevel?.() || 0) || undefined;
         const result = await Database.updateClanBotControl({
             clanId: clan,
             characterId: id,
-            classPlan
+            patch,
+            liveLevel
         });
         if (!result?.ok) return result;
 
-        ColdCombatProfile.forgetBuild(result.characterId);
+        if (result.classPlanChanged) {
+            ColdCombatProfile.forgetBuild(result.characterId);
+        }
         BotLifeState.acceptClanBotControlState(result.row);
 
-        const session = BotManager.findSessionById(result.characterId);
+        const session = BotManager.findSessionById(result.characterId) || existingSession;
         const hotSynced = syncHotSession(session, result);
 
         return {
@@ -81,8 +112,15 @@ async function setClassPlan({ clanId, characterId, classPlan } = {}) {
             clanId: result.clanId,
             characterId: result.characterId,
             changed: result.changed,
+            changedKeys: result.changedKeys,
+            classPlanChanged: result.classPlanChanged,
             previousClassPlan: result.previousClassPlan,
             classPlan: result.classPlan,
+            levelLock: result.levelLock,
+            combatStance: result.combatStance,
+            buffMode: result.buffMode,
+            supportOnly: result.supportOnly,
+            spoilFirst: result.spoilFirst,
             clanControl: result.clanControl,
             role: result.role,
             equipmentPlanCleared: result.equipmentPlanCleared,
@@ -92,23 +130,21 @@ async function setClassPlan({ clanId, characterId, classPlan } = {}) {
     });
 }
 
-async function updateControl({ clanId, characterId, patch = {} } = {}) {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-        return { ok: false, code: 'invalid_control_patch' };
-    }
-    if (!Object.hasOwn(patch, 'classPlan')) {
-        return { ok: false, code: 'invalid_control_patch' };
-    }
-    return setClassPlan({
+async function setClassPlan({ clanId, characterId, classPlan } = {}) {
+    return updateControl({
         clanId,
         characterId,
-        classPlan: patch.classPlan
+        patch: { classPlan }
     });
 }
 
 module.exports = {
+    CONTROL_PATCH_KEYS: ClanBotControlPolicy.CONTROL_PATCH_KEYS,
+    COMBAT_STANCES: ClanBotControlPolicy.COMBAT_STANCES,
+    BUFF_MODES: ClanBotControlPolicy.BUFF_MODES,
     isClanEquipmentPlan,
     getClassPlanOptions,
+    getControlOptions,
     setClassPlan,
     updateControl
 };

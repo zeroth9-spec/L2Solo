@@ -141,4 +141,35 @@ function build(members, providers, context, api) {
     return {chosen,selected,managed,managedByActor};
 }
 
-module.exports={build,useful,family,normalize,raidRecoveryFamilies};
+const MINIMAL_BUFF_FAMILIES = new Set(['wind_walk', 'shield', 'magic_barrier', 'blessed_body']);
+const MAGIC_ONLY_BUFF_FAMILIES = new Set([
+    'empower', 'acumen', 'concentration', 'wild_magic', 'blessed_soul',
+    'dance_of_mystic', 'dance_of_concentration', 'dance_of_siren',
+    'song_of_renewal', 'song_of_meditation', 'prophecy_of_water'
+]);
+const PHYSICAL_ONLY_BUFF_FAMILIES = new Set([
+    'might', 'haste', 'focus', 'death_whisper', 'guidance', 'vampiric_rage',
+    'holy_weapon', 'dance_of_warrior', 'dance_of_fire', 'dance_of_fury',
+    'dance_of_inspiration', 'dance_of_light', 'song_of_hunter',
+    'prophecy_of_fire', 'prophecy_of_wind'
+]);
+
+function allowedByBuffMode(skill, buffMode = 'auto') {
+    const mode = String(buffMode || 'auto').toLowerCase();
+    if (!mode || mode === 'auto') return true;
+    const semantic = skill?.fetchSemantic?.() || {};
+    const rawKey = normalize(semantic.effect);
+    const group = family(semantic.effect, semantic.stackFamily);
+    if (mode === 'minimal') {
+        return MINIMAL_BUFF_FAMILIES.has(group) || MINIMAL_BUFF_FAMILIES.has(rawKey);
+    }
+    if (mode === 'physical') {
+        return !MAGIC_ONLY_BUFF_FAMILIES.has(group) && !MAGIC_ONLY_BUFF_FAMILIES.has(rawKey);
+    }
+    if (mode === 'magic') {
+        return !PHYSICAL_ONLY_BUFF_FAMILIES.has(group) && !PHYSICAL_ONLY_BUFF_FAMILIES.has(rawKey);
+    }
+    return true;
+}
+
+module.exports={build,useful,family,normalize,raidRecoveryFamilies,allowedByBuffMode};

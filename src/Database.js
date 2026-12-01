@@ -7450,6 +7450,31 @@ const Database = {
         }
     },
 
+    fetchPlayerManagedLevelLockSync(characterId) {
+        const id = Number(characterId);
+        if (!connection || !Number.isInteger(id) || id <= 0) return null;
+        try {
+            const row = one(`SELECT c.clanId, c.username, s.mode AS clanMode, l.accountName, l.statsJson
+                FROM characters c
+                LEFT JOIN clan_simulation_clans s ON s.clanId = c.clanId
+                LEFT JOIN bot_life_state l ON l.characterId = c.id
+                WHERE c.id = ? LIMIT 1`, [id]);
+            if (!row || !(Number(row.clanId) > 0) || String(row.clanMode || '') !== 'player_managed') return null;
+            const isBot = generatedBotRow(row)
+                || String(row.accountName || '').startsWith('bot_')
+                || String(row.username || '').startsWith('bot_');
+            if (!isBot) return null;
+            const raw = SavedStats.parsedObject(row.statsJson).clanControl?.levelLock;
+            if (raw === null || raw === undefined || raw === '') return null;
+            const lock = Number(raw);
+            if (!Number.isInteger(lock) || lock < 1) return null;
+            const cap = require('./GameServer/Progression/ProgressionCap').effectiveLevelCap();
+            return Math.min(lock, cap);
+        } catch (_) {
+            return null;
+        }
+    },
+
     close() {
         if (closePromise) return closePromise;
         clearInterval(economyJournalTimer);
@@ -8519,10 +8544,20 @@ const Database = {
             const rows = [...changed].map(id => one('SELECT * FROM items WHERE id = ? AND characterId = ?', [id, characterId]) || { id, amount: 0 });
             if (experience) {
                 if (![experience.exp, experience.sp].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('Invalid quest experience');
-                const actor = one('SELECT exp, sp, level FROM characters WHERE id = ?', [characterId]);
+                const actor = one('SELECT exp, sp, level, clanId FROM characters WHERE id = ?', [characterId]);
                 const cap = require('./GameServer/Progression/ProgressionCap');
-                const award = cap.applyAward(actor.exp, experience.exp);
-                const level = Math.max(actor.level, cap.levelForExperience(award.totalExp, actor.level));
+                const levelLock = Number(actor.clanId || 0) > 0
+                    ? Database.fetchPlayerManagedLevelLockSync(characterId)
+                    : null;
+                const award = levelLock !== null
+                    ? cap.applyAwardWithLevelLock(actor.exp, experience.exp, levelLock)
+                    : cap.applyAward(actor.exp, experience.exp);
+                const level = Math.max(
+                    actor.level,
+                    levelLock !== null
+                        ? cap.resolveLevelWithLock(award.totalExp, actor.level, levelLock)
+                        : cap.levelForExperience(award.totalExp, actor.level)
+                );
                 const totalSp = actor.sp + experience.sp;
                 write('UPDATE characters SET exp = ?, sp = ?, level = ? WHERE id = ?', [award.totalExp, totalSp, level, characterId]);
                 rows.experience = { totalExp: award.totalExp, totalSp, level, grantedExp: award.accepted, grantedSp: experience.sp };
@@ -12148,12 +12183,23 @@ const Database = {
             return { ok: true, clanId: clan, updated };
         }, 'clan-title:apply'));
     },
-    updateClanBotControl({ clanId, characterId, classPlan } = {}) {
-        const clan = Number(clanId);
-        const id = Number(characterId);
+    updateClanBotControl(args = {}) {
+        const clan = Number(args?.clanId);
+        const id = Number(args?.characterId);
         if (!Number.isInteger(clan) || clan <= 0 || !Number.isInteger(id) || id <= 0) {
             return Promise.resolve({ ok: false, code: 'invalid_target' });
         }
+        const patch = args?.patch !== undefined
+            ? args.patch
+            : Object.hasOwn(args || {}, 'classPlan')
+                ? { classPlan: args.classPlan }
+                : null;
+        const ClanBotControlPolicy = require('./GameServer/Clan/ClanBotControlPolicy');
+        const patchValidation = ClanBotControlPolicy.validatePatchStructure(patch);
+        if (!patchValidation.ok) {
+            return Promise.resolve({ ok: false, code: patchValidation.code });
+        }
+        const liveLevel = Number(args?.liveLevel || 0);
         return withCharacterFlush(id, () => inTransaction(() => {
             const simulated = one(`SELECT simulated.clanId, simulated.mode
                 FROM clan_simulation_clans simulated
@@ -12173,15 +12219,54 @@ const Database = {
             const life = one('SELECT * FROM bot_life_state WHERE characterId = ?', [id]);
             if (!life) return { ok: false, code: 'bot_life_state_missing' };
 
+            const currentLevel = Math.max(1, Number(member.level || 1), Number(life.level || 1), liveLevel);
+            const normalizedPatch = {};
             const ClassProgression = require('./GameServer/ClassProgression');
-            const validation = ClassProgression.validateClassPlan(Number(member.classId), classPlan);
-            if (!validation.ok) return { ok: false, code: validation.code };
+            for (const key of patchValidation.keys) {
+                if (key === 'classPlan') {
+                    const validation = ClassProgression.validateClassPlan(Number(member.classId), patch.classPlan);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.classPlan = validation.classPlan;
+                } else if (key === 'levelLock') {
+                    const validation = ClanBotControlPolicy.validateLevelLock(currentLevel, patch.levelLock);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.levelLock = validation.value;
+                } else if (key === 'combatStance') {
+                    const validation = ClanBotControlPolicy.validateCombatStance(patch.combatStance);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.combatStance = validation.value;
+                } else if (key === 'buffMode') {
+                    const validation = ClanBotControlPolicy.validateBuffMode(patch.buffMode);
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.buffMode = validation.value;
+                } else if (key === 'supportOnly') {
+                    const validation = ClanBotControlPolicy.validateBooleanFlag(patch.supportOnly, 'invalid_support_only');
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.supportOnly = validation.value;
+                } else if (key === 'spoilFirst') {
+                    const validation = ClanBotControlPolicy.validateBooleanFlag(patch.spoilFirst, 'invalid_spoil_first');
+                    if (!validation.ok) return { ok: false, code: validation.code };
+                    normalizedPatch.spoilFirst = validation.value;
+                }
+            }
 
             const stats = SavedStats.body(life.statsJson);
-            const previousClassPlan = stats.clanControl?.classPlan ?? null;
-            const nextClassPlan = validation.classPlan;
-            const changed = previousClassPlan !== nextClassPlan;
-            stats.clanControl = { ...(stats.clanControl || {}), classPlan: nextClassPlan };
+            const prevControl = (stats.clanControl && typeof stats.clanControl === 'object' && !Array.isArray(stats.clanControl))
+                ? stats.clanControl
+                : {};
+            const previousClassPlan = prevControl.classPlan ?? null;
+            const changedKeys = [];
+            for (const [key, nextVal] of Object.entries(normalizedPatch)) {
+                const prevVal = (key === 'supportOnly' || key === 'spoilFirst')
+                    ? Boolean(prevControl[key])
+                    : (prevControl[key] ?? null);
+                if (prevVal !== nextVal) {
+                    changedKeys.push(key);
+                }
+            }
+            const classPlanChanged = changedKeys.includes('classPlan');
+            const changed = changedKeys.length > 0;
+            stats.clanControl = { ...prevControl, ...normalizedPatch };
 
             const BotRoles = require('./GameServer/Bot/AI/BotRoles');
             const nextRole = BotRoles.inferRole({
@@ -12199,7 +12284,7 @@ const Database = {
                 || Number(stats.equipmentPlan?.clanGoal?.orderId || 0) > 0
             ));
             let equipmentPlanCleared = false;
-            if (changed && stats.equipmentPlan && !isClanPlan) {
+            if (classPlanChanged && stats.equipmentPlan && !isClanPlan) {
                 delete stats.equipmentPlan;
                 equipmentPlanCleared = true;
             }
@@ -12212,13 +12297,16 @@ const Database = {
                 RETURNING *`, [JSON.stringify(body), now(), id, expectedRevision]);
             if (!written) return { ok: false, code: 'stale_snapshot' };
 
+            const summary = ClanBotControlPolicy.normalizeControlSummary(stats.clanControl);
             return {
                 ok: true,
                 clanId: clan,
                 characterId: id,
                 changed,
+                changedKeys,
+                classPlanChanged,
                 previousClassPlan,
-                classPlan: nextClassPlan,
+                ...summary,
                 clanControl: { ...stats.clanControl },
                 role: nextRole,
                 equipmentPlanCleared,

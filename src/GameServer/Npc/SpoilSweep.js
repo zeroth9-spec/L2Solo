@@ -24,6 +24,7 @@ function fetchSpoilGroups(npc) {
 }
 
 function hasSpoils(npc) {
+    if (!npc || typeof npc.fetchSelfId !== 'function') return false;
     return fetchSpoilGroups(npc).some((group) => (group.items ?? []).length > 0);
 }
 
@@ -159,6 +160,10 @@ const SpoilSweep = {
 
     isSweepSkill(selfId) {
         return Number(selfId) === SWEEP_SKILL_ID;
+    },
+
+    hasSpoils(npc) {
+        return hasSpoils(npc);
     },
 
     // A list of its own to sweep: a bot spares its MP on a monster without one.
