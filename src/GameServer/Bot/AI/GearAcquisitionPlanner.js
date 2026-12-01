@@ -110,7 +110,11 @@ function isRealCatalogItem(item = {}) {
 function roleFor(state = {}) {
     if (BotRoles.isSpoiler(state)) return 'spoiler';
     return state.party?.role || state.stats?.role || BotRoles.inferRole({
-        classId: Number(state.stats?.classId || state.classId || 0), characterId: state.characterId
+        classId: Number(state.stats?.classId || state.classId || 0),
+        characterId: state.characterId,
+        accountName: state.accountName,
+        stats: state.stats,
+        playerManagedClan: state.playerManagedClan
     }) || 'dps';
 }
 

@@ -20,16 +20,28 @@ function pick(options, seed, stage, currentClassId) {
     return options[stableNumber(branchSeed) % options.length];
 }
 
-function nextClass(classId, level, seed) {
+function nextClass(classId, level, seed, classPlan = null) {
     const current = Number(classId);
     const currentLevel = Number(level || 1);
+    const plannedStep = classPlan !== null && classPlan !== undefined
+        ? ClassProgression.nextStepToward(current, classPlan)
+        : null;
     if (currentLevel >= 20 && ClassProgression.firstProfMap[current]) {
+        if (plannedStep !== null && ClassProgression.firstProfMap[current].includes(plannedStep)) {
+            return plannedStep;
+        }
         return pick(ClassProgression.firstProfMap[current], seed, 'first', current);
     }
     if (currentLevel >= 40 && ClassProgression.secondProfMap[current]) {
+        if (plannedStep !== null && ClassProgression.secondProfMap[current].includes(plannedStep)) {
+            return plannedStep;
+        }
         return pick(ClassProgression.secondProfMap[current], seed, 'second', current);
     }
     if (currentLevel >= 76) {
+        if (plannedStep !== null && Number(ClassProgression.getThirdClass(plannedStep)?.parentClassId) === current) {
+            return plannedStep;
+        }
         return Number(Object.entries(ClassProgression.thirdClasses)
             .find(([, entry]) => Number(entry.parentClassId) === current)?.[0]) || null;
     }
@@ -45,9 +57,15 @@ const FUTURE_MEMO_LIMIT = 1 << 16;
 const futureMemo = new Map();
 let futureMemoSize = 0;
 
-function futureClass(classId, seed) {
+function futureClass(classId, seed, classPlan = null) {
     const current = Number(classId);
     if (!ClassProgression.secondProfMap[current]) return null;
+    if (classPlan !== null && classPlan !== undefined) {
+        const planned = ClassProgression.nextStepToward(current, classPlan);
+        if (planned !== null && ClassProgression.secondProfMap[current].includes(planned)) {
+            return planned;
+        }
+    }
     if (typeof seed !== 'number' && typeof seed !== 'string') return nextClass(current, 40, seed);
     let bySeed = futureMemo.get(current);
     if (!bySeed) futureMemo.set(current, bySeed = new Map());
@@ -65,18 +83,18 @@ function futureClass(classId, seed) {
     return future;
 }
 
-function plan({ classId, level, seed } = {}) {
+function plan({ classId, level, seed, classPlan = null } = {}) {
     let resolvedClassId = Number(classId);
     const transitions = [];
     if (!Number.isFinite(resolvedClassId)) return { classId: resolvedClassId, transitions };
-    for (let target = nextClass(resolvedClassId, level, seed); target; target = nextClass(resolvedClassId, level, seed)) {
+    for (let target = nextClass(resolvedClassId, level, seed, classPlan); target; target = nextClass(resolvedClassId, level, seed, classPlan)) {
         resolvedClassId = target;
         transitions.push(target);
     }
     return { classId: resolvedClassId, transitions };
 }
 
-async function reconcile({ characterId, classId, level, seed = characterId } = {}, options = {}) {
+async function reconcile({ characterId, classId, level, seed = characterId, classPlan = null } = {}, options = {}) {
     const Database = invoke('Database');
     const Skillset = invoke('GameServer/Actor/Skillset');
     if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('invalid_skill_before_write');
@@ -108,7 +126,7 @@ async function reconcile({ characterId, classId, level, seed = characterId } = {
     for (const ancestor of ClassProgression.lineage(resolvedClassId)) {
         await award(ancestor);
     }
-    for (let target = nextClass(resolvedClassId, level, seed); target; target = nextClass(resolvedClassId, level, seed)) {
+    for (let target = nextClass(resolvedClassId, level, seed, classPlan); target; target = nextClass(resolvedClassId, level, seed, classPlan)) {
         await Database.updateCharacterClassId(id, target, skillOptions);
         resolvedClassId = target;
         transitions.push(target);

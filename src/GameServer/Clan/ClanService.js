@@ -174,6 +174,20 @@ function clearActorClan(actor) {
     actor.setTitle?.('');
 }
 
+function clearSessionClanControl(actorOrId) {
+    const session = actorOrId && typeof actorOrId === 'object' && actorOrId.session
+        ? actorOrId.session
+        : onlineSessionByActorId(typeof actorOrId === 'object' ? actorOrId.fetchId?.() : actorOrId);
+    if (!session) return;
+    delete session.clanControl;
+    for (const key of ['coldLifeState', 'coldCraftState']) {
+        if (!session[key]?.stats) continue;
+        const stats = { ...session[key].stats, clanId: 0 };
+        delete stats.clanControl;
+        session[key] = { ...session[key], stats };
+    }
+}
+
 function ensureSchema() {
     return Database.execute(['SELECT 1', []], 'schema:clans');
 }
@@ -350,6 +364,9 @@ const ClanService = {
         if (session?.actor) {
             clearActorClan(session.actor);
             session.actor.setClanJoinExpiryTime?.(result.banUntil);
+            clearSessionClanControl(session.actor);
+        } else {
+            clearSessionClanControl(result.characterId);
         }
         removeMemberFromCache(result.clanId, result.characterId);
         syncSocialMemberships();
@@ -381,6 +398,9 @@ const ClanService = {
                 if (options.actor) {
                     clearActorClan(options.actor);
                     options.actor.setClanJoinExpiryTime?.(joinExpiryTime);
+                    clearSessionClanControl(options.actor);
+                } else {
+                    clearSessionClanControl(member.id);
                 }
                 removeMemberFromCache(clan.id, member.id);
                 syncSocialMemberships();
@@ -459,8 +479,14 @@ const ClanService = {
         return Database.dissolveClan({ clanId: clan.id, leaderId: actor.fetchId() }).then((result) => {
             if (!result.ok) return result;
             const sessions = clanOnlineSessions(clan);
-            remembered.forEach(clearActorClan);
-            sessions.forEach((memberSession) => clearActorClan(memberSession.actor));
+            remembered.forEach((memberActor) => {
+                clearActorClan(memberActor);
+                clearSessionClanControl(memberActor);
+            });
+            sessions.forEach((memberSession) => {
+                clearActorClan(memberSession.actor);
+                clearSessionClanControl(memberSession.actor);
+            });
             deleteClan(number(clan.id));
             syncSocialMemberships();
             return { ok: true, clan, sessions, memberIds: result.memberIds || [] };

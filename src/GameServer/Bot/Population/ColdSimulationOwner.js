@@ -92,6 +92,16 @@ function withEconomyLeaf(stats = {}, leaf) {
     return JSON.stringify(stats.economyCommit) === leaf ? stats : { ...stats, economyCommit: JSON.parse(leaf) };
 }
 
+function withClanControlLeaf(stats = {}, leaf) {
+    if (leaf == null) {
+        if (!Object.hasOwn(stats, 'clanControl')) return stats;
+        const rest = { ...stats };
+        delete rest.clanControl;
+        return rest;
+    }
+    return JSON.stringify(stats.clanControl) === leaf ? stats : { ...stats, clanControl: JSON.parse(leaf) };
+}
+
 // The committed state is the proposal's own object with the commit's numbers.
 // A commit that rewrote the row after its UPDATE (a settlement, a PvP tally,
 // a PK drop, a party payment) hands the whole row back: its stats hold what
@@ -100,7 +110,15 @@ function withPersistedStats(state, result) {
     const row = result?.row;
     if (!state || !row) return state;
     try {
-        const stats = typeof row.statsJson === 'string' ? SavedStats.merge(row.statsJson, row.mindJson) : withEconomyLeaf(state.stats, row.economyCommit);
+        let stats;
+        if (typeof row.statsJson === 'string') {
+            stats = SavedStats.merge(row.statsJson, row.mindJson);
+        } else {
+            stats = withEconomyLeaf(state.stats, row.economyCommit);
+            if (Object.hasOwn(result, 'clanControl')) {
+                stats = withClanControlLeaf(stats, result.clanControl);
+            }
+        }
         if (!stats || typeof stats !== 'object') return state;
         // The row's revisions (Database.stateRevisions) ride on the state, so
         // readers of the cached state ask whether the bag or the kit moved.

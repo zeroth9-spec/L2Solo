@@ -223,6 +223,51 @@ function normalizedClassId(value) {
     const id = Number(value);
     return Number.isInteger(id) && id >= 0 ? id : null;
 }
+
+function reachableBranches(currentClassId) {
+    const current = normalizedClassId(currentClassId);
+    if (current === null || !knownClasses.has(current)) return [];
+    if (!firstProfMap[current] && !secondProfMap[current]) return [];
+    return Object.keys(thirdClasses)
+        .map(Number)
+        .filter((thirdId) => lineage(thirdId).includes(current))
+        .sort((left, right) => left - right);
+}
+
+function validateClassPlan(currentClassId, classPlan) {
+    const current = normalizedClassId(currentClassId);
+    if (current === null || !knownClasses.has(current)) {
+        return { ok: false, code: 'invalid_current_class' };
+    }
+    const reachable = reachableBranches(current);
+    if (!reachable.length) {
+        return { ok: false, code: 'class_branch_locked' };
+    }
+    if (classPlan === null) {
+        return { ok: true, classPlan: null };
+    }
+    if (typeof classPlan === 'boolean' || typeof classPlan === 'object' || classPlan === '' || classPlan === undefined) {
+        return { ok: false, code: 'invalid_class_plan' };
+    }
+    const target = Number(classPlan);
+    if (!Number.isInteger(target) || !getThirdClass(target)) {
+        return { ok: false, code: 'invalid_class_plan' };
+    }
+    if (!reachable.includes(target)) {
+        return { ok: false, code: 'unreachable_class_plan' };
+    }
+    return { ok: true, classPlan: target };
+}
+
+function nextStepToward(currentClassId, targetThirdClassId) {
+    const current = normalizedClassId(currentClassId);
+    const target = normalizedClassId(targetThirdClassId);
+    if (current === null || target === null || !getThirdClass(target)) return null;
+    const chain = lineage(target);
+    const index = chain.indexOf(current);
+    if (index < 0 || index >= chain.length - 1) return null;
+    return chain[index + 1];
+}
 function classDirectory(source) {
     // Full directory output requires a fresh view. Validate the payload as well
     // as IDs; sorting can be reused without hiding mutable names or duplicates.
@@ -241,4 +286,4 @@ function classDirectory(source) {
 
 module.exports = { thirdClasses, firstProfMap, secondProfMap, getThirdClass, expandTemplates, lineage,
     coldLineage, firstClassRow, mergedSkillTrees, currentTreeSkill, learningLevels, classDirectory,
-    registerLoadedSource, invalidateSource };
+    registerLoadedSource, invalidateSource, reachableBranches, validateClassPlan, nextStepToward };

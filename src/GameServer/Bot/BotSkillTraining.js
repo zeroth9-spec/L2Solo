@@ -22,17 +22,22 @@ function review(session, { onSpAward = false } = {}) {
         && actor.fetchSp() < gate.nextSp) return Promise.resolve(null);
     if (pending.has(actor)) return pending.get(actor);
     const Progression = invoke('GameServer/Bot/BotClassProgression');
+    const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
+    const classPlan = BotRoles.effectiveClassPlan(actor);
     const state = stateFor(actor);
     const setGate = current => { session.skillTrainingGate = { level: current.level, classId: current.stats.classId,
         nextSp: Catalog.nextTrainingSp(current) }; };
     if (!Catalog.needsTraining(state) && !Progression.plan({ classId: actor.fetchClassId(), level: actor.fetchLevel(),
-        seed: actor.fetchId() }).transitions.length) { setGate(state); return Promise.resolve(null); }
+        seed: actor.fetchId(), classPlan }).transitions.length) { setGate(state); return Promise.resolve(null); }
     const work = Progression.reconcile({ characterId: actor.fetchId(), classId: actor.fetchClassId(),
-        level: actor.fetchLevel(), seed: actor.fetchId() }, { beforeWrite() {
+        level: actor.fetchLevel(), seed: actor.fetchId(), classPlan }, { beforeWrite() {
         if (session.actor !== actor || session.populationStaging) throw new Error('bot_training_actor_retired');
     } }).then(async (result) => {
         if (session.actor !== actor) return result;
         if (Number(result.classId) !== Number(actor.fetchClassId())) actor.setClassId(result.classId);
+        if (result.transitions?.length && session.botStatus) {
+            session.botStatus = { ...session.botStatus, role: BotRoles.inferRole(actor) };
+        }
         if (result.learnedCount || result.transitions.length) {
             await actor.skillset.populate(actor.fetchId());
             invoke(path.actor).calculateStats(session, actor);

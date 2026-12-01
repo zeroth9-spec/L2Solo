@@ -91,13 +91,44 @@ function botCharacterIdOf(value) {
     return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+function effectiveClassPlan(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (Object.hasOwn(value, 'classPlan')) {
+        if (value.classPlan === null || value.classPlan === undefined || value.classPlan === '') return null;
+        const explicit = Number(value.classPlan);
+        return Number.isInteger(explicit) && ClassProgression.getThirdClass(explicit) ? explicit : null;
+    }
+    if (botCharacterIdOf(value) === null) return null;
+    const actor = typeof value.fetchId === 'function';
+    const clanId = actor
+        ? Number(value.fetchClanId?.() || 0)
+        : Number(value.stats?.clanId ?? value.clanId ?? 0);
+    if (!(clanId > 0)) return null;
+    const raw = actor
+        ? (value.session?.clanControl?.classPlan ?? value.session?.coldLifeState?.stats?.clanControl?.classPlan ?? null)
+        : (value.stats?.clanControl?.classPlan ?? value.clanControl?.classPlan ?? null);
+    if (raw === null || raw === undefined || raw === '') return null;
+    const plan = Number(raw);
+    if (!Number.isInteger(plan) || !ClassProgression.getThirdClass(plan)) return null;
+    if (value.playerManagedClan === false) return null;
+    if (value.playerManagedClan !== true) {
+        try {
+            const Database = invoke('Database');
+            if (Database?.isReady?.() && !Database.isPlayerManagedClanSync(clanId)) return null;
+        } catch (_) {
+            // In isolated worker threads or unit tests without Database, rely on explicit flag/presence.
+        }
+    }
+    return plan;
+}
+
 // The future second class whose kit (weapon, pet) a split-kit first class
 // fights with, or null (a class-only value, a player, or any other class).
 function kitClassId(value) {
     const classId = roleClassId(value);
     if (!SPLIT_KIT_CLASSES.has(classId)) return null;
     const id = botCharacterIdOf(value);
-    return id === null ? null : BotClassProgression.futureClass(classId, id);
+    return id === null ? null : BotClassProgression.futureClass(classId, id, effectiveClassPlan(value));
 }
 
 function levelOf(value) {
@@ -147,11 +178,11 @@ const CHANTER_TABLE_CLASSES = new Set([49, 50, 51, 52]);
 // The game table's role of a bot (SpotValueTable roles): its party role, else
 // its own. crafter -> spoiler is the author's call (the table has no crafter).
 function tableRoleFor(state = {}) {
-    const role = state.party?.role || state.stats?.role
-        || inferRole({ classId: state.stats?.classId || state.classId || 0, characterId: state.characterId });
+    const classInput = { ...state, classId: state.stats?.classId || state.classId || 0 };
+    const role = state.party?.role || state.stats?.role || inferRole(classInput);
     const tableRole = role === 'melee' ? 'dps' : role === 'nuker' ? 'mage' : role === 'crafter' ? 'spoiler' : role;
     const classId = roleClassId(state.stats?.classId ?? state.classId ?? null);
-    if (tableRole === 'mage' && isSummoner({ classId, characterId: state.characterId })) return 'summoner';
+    if (tableRole === 'mage' && isSummoner({ ...state, classId })) return 'summoner';
     if (tableRole === 'buffer' && CHANTER_TABLE_CLASSES.has(classId)) return 'chanter';
     return tableRole;
 }
@@ -265,6 +296,7 @@ module.exports = {
     NECROMANCER_CLASSES,
     className,
     roleClassId,
+    effectiveClassPlan,
     kitClassId,
     botCharacterId: botCharacterIdOf,
     isSpoiler,

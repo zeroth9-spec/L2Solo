@@ -531,7 +531,13 @@ function hasEquippedTwoHandedWeapon(state = {}) {
 
 function hasIncompatibleShield(state = {}) {
     const classId = Number(state.stats?.classId || 0);
-    const role = state.stats?.role || BotRoles.inferRole({ classId, characterId: state.characterId });
+    const role = state.stats?.role || BotRoles.inferRole({
+        classId,
+        characterId: state.characterId,
+        accountName: state.accountName,
+        stats: state.stats,
+        playerManagedClan: state.playerManagedClan
+    });
     const twoHanded = hasEquippedTwoHandedWeapon(state);
     const incompatiblePlan = Number(state.stats?.equipmentPlan?.target?.slot || 0) === 8 && twoHanded;
     const incompatibleEquippedShield = Object.values(state.inventory || {}).some((item) => (
@@ -737,6 +743,10 @@ function normalize(row) {
         simulation: { revision: Math.max(0, Number(row.simulationRevision || 0)) },
         updatedAt: Number(row.updatedAt || 0)
     });
+    if (isMainThread && Database.isReady?.() && Object.hasOwn(state.stats || {}, 'clanControl')) {
+        state.playerManagedClan = Number(state.stats?.clanId || 0) > 0
+            && Database.isPlayerManagedClanSync(state.stats.clanId);
+    }
     parsedColumns.set(state, { mindJson: row.mindJson, mind, inventorySummary: row.inventorySummary, inventory });
     return state;
 }
@@ -782,6 +792,12 @@ function recordFromSession(session, phase, reason = '') {
     const timestamp = now();
     const characterId = Number(actor.fetchId());
     const inventory = inventorySummaryFromItems(actor.backpack?.fetchItems ? actor.backpack.fetchItems() : []);
+    const resolvedClanId = cache.get(characterId)?.stats?.clanMembershipVersion
+        ? Number(cache.get(characterId).stats.clanId || 0)
+        : actor.fetchClanId ? Number(actor.fetchClanId()) || 0 : 0;
+    const resolvedClanControl = resolvedClanId > 0
+        ? (session.clanControl ?? session.coldLifeState?.stats?.clanControl ?? cache.get(characterId)?.stats?.clanControl ?? null)
+        : null;
     const stats = {
         tradeMeeting: cache.get(characterId)?.stats?.tradeMeeting || null,
         ...Object.fromEntries(['playedHours', 'economyClock', 'frustration', 'lifelongKills', 'peoplePoints', 'fightsWon'].map(key => [key, session.coldLifeState?.stats?.[key] ?? cache.get(characterId)?.stats?.[key] ?? 0])),
@@ -808,9 +824,8 @@ function recordFromSession(session, phase, reason = '') {
         // up by the one-off legacy migration on a later restart.
         classProgressionLevel: actor.fetchLevel(),
         classProgressionClassId: actor.fetchClassId ? Number(actor.fetchClassId()) : null,
-        clanId: cache.get(characterId)?.stats?.clanMembershipVersion
-            ? Number(cache.get(characterId).stats.clanId || 0)
-            : actor.fetchClanId ? Number(actor.fetchClanId()) || 0 : 0,
+        clanId: resolvedClanId,
+        ...(resolvedClanControl ? { clanControl: { ...resolvedClanControl } } : {}),
         clanHallVisit: session.clanHallVisit === undefined ? session.coldLifeState?.stats?.clanHallVisit || null : session.clanHallVisit,
         route: currentSpot?.route || null,
         equipment: equipmentSummaryFromInventory(inventory),
@@ -1036,7 +1051,7 @@ function save(row, options = {}) {
             -- both are dropped from the proposal and patched back from the
             -- row (a NULL member removes the key), with the hennas from
             -- their rows, in one patch (one pass over the stats text).
-            statsJson = ${EconomyCommit.preserveLeafSql(
+            statsJson = ${Database.preserveClanControlSql(EconomyCommit.preserveLeafSql(
                 "json_remove(excluded.statsJson, '$.marketTrades', '$.priceBeliefs', '$.playerPartyTakeover', '$.constPartySession', '$.clanShotRefill')",
                 `'playerPartyTakeover', json_extract(bot_life_state.statsJson, '$.playerPartyTakeover'),
                 'constPartySession', json_extract(bot_life_state.statsJson, '$.constPartySession'),
@@ -1044,7 +1059,7 @@ function save(row, options = {}) {
                 'hennas', json_array(
                     (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 1),
                     (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 2),
-                    (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 3))`)},
+                    (SELECT symbolId FROM character_hennas WHERE characterId = excluded.characterId AND slot = 3))`))},
             -- The mind rides under the same guard as the body: a near bot's
             -- mind on main is the worker's copy, the next save carries the
             -- same copy, and a refused save is a stale actor snapshot, so a
@@ -1394,18 +1409,37 @@ function preserveStarterLootProvenance(previousInventory = {}, observedInventory
 function classProgressionNeeded(state, classId, level) {
     const knownLevel = Number(state.stats?.classProgressionLevel || 0);
     const knownClassId = Number(state.stats?.classProgressionClassId ?? state.stats?.classId);
+    const classPlan = BotRoles.effectiveClassPlan(state);
     return knownLevel < Number(level || 1) || knownClassId !== Number(classId)
-        || BotClassProgression.nextClass(classId, level, state.characterId) !== null
+        || BotClassProgression.nextClass(classId, level, state.characterId, classPlan) !== null
         || invoke('GameServer/Skills/SkillBookCatalog').needsTraining(state);
 }
 
 // Main's training of a far bot: it advances the class its character row holds,
 // the one reconcile writes, never a state's stats.classId (a cold projection the
 // record has not taken yet). No row: nothing to train (null).
-function trainRecordedClass(characterId, level, options) {
-    return Database.execute(['SELECT classId FROM characters WHERE id = ? LIMIT 1', [Number(characterId)]], 'bot-life:class-record')
-        .then(rows => rows.length ? BotClassProgression.reconcile({ characterId, classId: Number(rows[0].classId), level,
-            seed: characterId }, options) : null);
+function trainRecordedClass(characterId, level, options, fallbackClassPlan = null) {
+    return Database.execute([`SELECT c.classId, c.clanId, s.mode AS clanMode, l.statsJson
+        FROM characters c
+        LEFT JOIN clan_simulation_clans s ON s.clanId = c.clanId
+        LEFT JOIN bot_life_state l ON l.characterId = c.id
+        WHERE c.id = ? LIMIT 1`, [Number(characterId)]], 'bot-life:class-record')
+        .then((rows) => {
+            if (!rows.length) return null;
+            const row = rows[0];
+            const classPlan = Object.hasOwn(row, 'clanMode')
+                ? (Number(row.clanId || 0) > 0 && String(row.clanMode || '') === 'player_managed'
+                    ? (SavedStats.parsedObject(row.statsJson).clanControl?.classPlan ?? null)
+                    : null)
+                : fallbackClassPlan;
+            return BotClassProgression.reconcile({
+                characterId,
+                classId: Number(row.classId),
+                level,
+                seed: characterId,
+                classPlan
+            }, options);
+        });
 }
 
 // The far bots main trains after a commit: cold, alive.
@@ -1441,14 +1475,22 @@ function applyClassProgression(state, profile = {}) {
     const currentClassId = Number(profile.classId ?? state.stats?.classId ?? 0);
     if (!classProgressionNeeded(state, currentClassId, level)) return Promise.resolve(state);
 
+    const classPlan = BotRoles.effectiveClassPlan(state);
     return BotClassProgression.reconcile({
         characterId: state.characterId,
         classId: currentClassId,
         level,
-        seed: state.characterId
+        seed: state.characterId,
+        classPlan
     }).then((resolved) => {
         const classId = Number(resolved.classId || currentClassId);
-        const role = BotRoles.inferRole({ classId, characterId: state.characterId });
+        const role = BotRoles.inferRole({
+            classId,
+            characterId: state.characterId,
+            accountName: state.accountName,
+            stats: { ...(state.stats || {}), classId },
+            playerManagedClan: state.playerManagedClan
+        });
         const progressedState = {
             ...state,
             level,
@@ -3129,17 +3171,25 @@ const BotLifeState = {
                 && state.phase === 'cold'
                 ? { beforeWrite: Database.createColdTrainingGuard(state, () => {}) } : undefined);
         const untrained = { classId: currentClassId, transitions: [] };
+        const effectivePlan = BotRoles.effectiveClassPlan(nextState);
         const progression = needsClassProgression
             ? (options.projectClassProgression === true ? Promise.resolve(BotClassProgression.plan({
                 classId: currentClassId,
                 level,
-                seed: nextState.characterId
-            })) : trainRecordedClass(nextState.characterId, level, trainingWriteOptions).then(resolved => resolved || untrained))
+                seed: nextState.characterId,
+                classPlan: effectivePlan
+            })) : trainRecordedClass(nextState.characterId, level, trainingWriteOptions, effectivePlan).then(resolved => resolved || untrained))
             : Promise.resolve(untrained);
 
         const prepared = progression.then((resolved) => {
             const classId = Number(resolved.classId || currentClassId);
-            const role = BotRoles.inferRole({ classId, characterId: nextState.characterId });
+            const role = BotRoles.inferRole({
+                classId,
+                characterId: nextState.characterId,
+                accountName: nextState.accountName,
+                stats: { ...(nextState.stats || {}), classId },
+                playerManagedClan: nextState.playerManagedClan
+            });
             // A projection carries the class for the bot's own fights only: the
             // trained stamp and the transition record are main's training's, which
             // wrote the class (its commit names that review while they lag).
@@ -3859,6 +3909,21 @@ const BotLifeState = {
     acceptClanMembershipState(row) {
         const snapshot = normalize(row);
         cache.set(snapshot.characterId, snapshot);
+        const session = invoke('GameServer/Bot/BotManager').findSessionById?.(snapshot.characterId);
+        if (session) {
+            if (!snapshot.stats?.clanControl) delete session.clanControl;
+            for (const key of ['coldLifeState', 'coldCraftState']) {
+                if (!session[key]?.stats) continue;
+                const nextStats = {
+                    ...session[key].stats,
+                    clanId: Number(snapshot.stats?.clanId || 0),
+                    clanMembershipVersion: Number(snapshot.stats?.clanMembershipVersion || 0)
+                };
+                if (snapshot.stats?.clanControl) nextStats.clanControl = { ...snapshot.stats.clanControl };
+                else delete nextStats.clanControl;
+                session[key] = { ...session[key], stats: nextStats };
+            }
+        }
         notifyColdSnapshot(snapshot, 'clan_membership', { critical: true });
         return snapshot;
     },
@@ -3867,6 +3932,17 @@ const BotLifeState = {
         const snapshot = normalize(row);
         cache.set(snapshot.characterId, snapshot);
         notifyColdSnapshot(snapshot, 'clan_craft', { critical: true });
+        return snapshot;
+    },
+
+    acceptClanBotControlState(row) {
+        if (!row) return null;
+        const snapshot = normalize(row);
+        const current = cache.get(snapshot.characterId);
+        if (Number(current?.simulation?.revision || 0) > Number(snapshot.simulation?.revision || 0)) return current;
+        cache.set(snapshot.characterId, snapshot);
+        notifyMarketReviewState(snapshot, current);
+        notifyColdSnapshot(snapshot, 'clan_bot_control', { critical: true });
         return snapshot;
     },
 

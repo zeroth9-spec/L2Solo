@@ -626,8 +626,9 @@ function kitEntry(state, timestamp, options) {
     const owner = Number(state.characterId);
     if (!(owner > 0) || options.store === false) return buildKit(state, timestamp, 0);
     const kit = buildHash((options.kitHashes || kitEvents(state)).join('|')), slot = options.preparation === true ? 'preparation' : 'own';
+    const classPlan = BotRoles.effectiveClassPlan(state);
     let entry = kitProfiles.get(owner);
-    const hit = entry?.[slot]?.kit === kit;
+    const hit = entry?.[slot]?.kit === kit && (entry[slot].kitPart?.classPlan ?? null) === classPlan;
     Diagnostics.count('combat_profile', 'kit', hit ? 'hit' : 'miss');
     if (hit) return entry[slot];
     const built = buildKit(state, timestamp, kit);
@@ -770,6 +771,7 @@ function gatherKit(state, timestamp) {
         // A bot's id (null for a player): its future second class's kit
         // (BotRoles.kitClassId), such as a future summoner's pet.
         characterId: BotRoles.botCharacterId(state),
+        classPlan: BotRoles.effectiveClassPlan(state),
         base: { ...(template.base || {}), ...(template.stats || {}), ...(saved?.base || {}) },
         equipment: kitEquipment(equipmentFromTemplates(equipped, spellcaster, template.stats || {}), equipped.length, saved?.equipment),
         // Set bonuses follow the current worn parts, including hypothetical swaps;
@@ -815,6 +817,7 @@ function profileNumbers(kitPart, effects, timestamp, sourceOptions) {
 function numbersPass(kitPart, effects, timestamp, sourceOptions) {
     const { classId, level } = kitPart;
     const profile = { version: kitPart.version, capturedAt: kitPart.capturedAt, classId, characterId: kitPart.characterId,
+        classPlan: kitPart.classPlan ?? null,
         base: kitPart.base, equipment: kitPart.equipment, effects, skills: kitPart.skills };
     // Resolve effects and passive requirements once for this calculation.
     const sources = statSources(profile, timestamp, sourceOptions);

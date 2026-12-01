@@ -3675,10 +3675,14 @@ function coldSimulationConflict(row, request) {
     return 'cas_failed';
 }
 
+function preserveClanControlSql(incoming) {
+    return `json_remove(json_set(${incoming}, '$.clanControl', json(COALESCE(json_extract(bot_life_state.statsJson, '$.clanControl'), 'null'))), CASE WHEN json_type(bot_life_state.statsJson, '$.clanControl') IS NULL THEN '$.clanControl' ELSE '$.__noop__' END)`;
+}
+
 // The assignments of a cold patch written whole. The economy leaf stays the
 // row's (EconomyCommit.preserveLeafSql): a proposal never drops or rewinds it.
 function coldPatchAssignments(entries) {
-    return entries.map(([column]) => `${escapeIdentifier(column)} = ${column === 'statsJson' ? EconomyCommit.preserveLeafSql('?') : '?'}`);
+    return entries.map(([column]) => `${escapeIdentifier(column)} = ${column === 'statsJson' ? preserveClanControlSql(EconomyCommit.preserveLeafSql('?')) : '?'}`);
 }
 
 // An atomic group member's guard columns (coldSimulationConflict) and party.
@@ -3687,7 +3691,8 @@ const COLD_GROUP_MEMBER_SQL = 'SELECT characterId, partyId, phase, simulationRev
 // What a cold commit hands back on its write: the row's revisions, its time
 // and the economy leaf it kept (JSON text, NULL when none).
 const COLD_COMMIT_RETURNING = `characterId, simulationRevision, inventoryRevision, skillsRevision, hennaRevision, updatedAt,
-    json_extract(statsJson, '$.economyCommit') AS economyCommit`;
+    json_extract(statsJson, '$.economyCommit') AS economyCommit,
+    json_extract(statsJson, '$.clanControl') AS clanControl`;
 
 // A cold commit's one write: the UPDATE of the proposal's columns guarded by
 // the far phase and the revision the step started from; only the held columns
@@ -5109,6 +5114,7 @@ const Database = {
     MOVE_FAR_REVISION,
     HELD_ROW_SET,
     bagRevisionSet,
+    preserveClanControlSql,
 
     ...PlayerWarehouse.create({ one, all, write, inTransaction, withCharacterFlush }),
     ...ItemInstances.create({ all, write, inTransaction, bagRevisionSet, now }),
@@ -6833,7 +6839,8 @@ const Database = {
             // physical step's PvP tally or PK death drop write this bot's life
             // state: then the whole row goes back (its stats hold what SQL
             // wrote into them). Otherwise the UPDATE's own numbers.
-            const committedRow = settled || rewrote ? coldSimulationRow(characterId) : written;
+            const { clanControl, ...writtenRow } = written;
+            const committedRow = settled || rewrote ? coldSimulationRow(characterId) : writtenRow;
             parts?.lap('reread');
             parts?.done();
             return {
@@ -6844,6 +6851,7 @@ const Database = {
                 ...(pkDrops.length ? { pkDrops } : {}),
                 ...(memorySnapshots !== undefined ? { memorySnapshots } : {}),
                 ...(settled ? { settled: true } : {}),
+                clanControl,
                 row: committedRow
             };
         });
@@ -7414,6 +7422,33 @@ const Database = {
     },
 
     isReady() { return !!connection; },
+    isPlayerManagedClanSync(clanId) {
+        const clan = Number(clanId);
+        if (!connection || !Number.isInteger(clan) || clan <= 0) return false;
+        try {
+            return !!one("SELECT 1 AS ok FROM clan_simulation_clans WHERE clanId = ? AND mode = 'player_managed'", [clan]);
+        } catch (_) {
+            return false;
+        }
+    },
+    fetchPlayerManagedClassPlanSync(characterId) {
+        const id = Number(characterId);
+        if (!connection || !Number.isInteger(id) || id <= 0) return null;
+        try {
+            const row = one(`SELECT c.clanId, s.mode AS clanMode, l.statsJson
+                FROM characters c
+                LEFT JOIN clan_simulation_clans s ON s.clanId = c.clanId
+                LEFT JOIN bot_life_state l ON l.characterId = c.id
+                WHERE c.id = ? LIMIT 1`, [id]);
+            if (!row || !(Number(row.clanId) > 0) || String(row.clanMode || '') !== 'player_managed') return null;
+            const raw = SavedStats.parsedObject(row.statsJson).clanControl?.classPlan;
+            if (raw === null || raw === undefined || raw === '') return null;
+            const plan = Number(raw);
+            return Number.isInteger(plan) && plan > 0 ? plan : null;
+        } catch (_) {
+            return null;
+        }
+    },
 
     close() {
         if (closePromise) return closePromise;
@@ -7946,6 +7981,14 @@ const Database = {
             const stats = jsonObject(row.statsJson);
             stats.classId = character.classId; stats.classProgressionClassId = character.classId; stats.classProgressionLevel = row.level;
             stats.classTransitions = [...(stats.classTransitions || []), ...(resolved.transitions || [])];
+            if (resolved.transitions?.length) {
+                stats.role = invoke('GameServer/Bot/AI/BotRoles').inferRole({
+                    classId: character.classId,
+                    characterId,
+                    accountName: row.accountName,
+                    stats
+                });
+            }
             stats.coldCombat = invoke('GameServer/Bot/Population/ColdCombatProfile').legacySnapshot({stats,level:row.level},
                 all('SELECT * FROM skills WHERE characterId = ?', [characterId]), now());
             checkCapturedWriteAdmission(admission, characterId);
@@ -10467,6 +10510,7 @@ const Database = {
             stats.clanDiscipline = { clanId: clan, expelledAt: at, banUntil, reason: d.reason };
             stats.clanPartyObjective = null;
             if (Number(stats.equipmentPlan?.clanGoal?.clanId) === clan) stats.equipmentPlan = null;
+            delete stats.clanControl;
             write('UPDATE bot_life_state SET statsJson = ?, simulationRevision = simulationRevision + 1, updatedAt = ? WHERE characterId = ?', [JSON.stringify(stats), at, id]);
             const state = jsonObject(simulated.stateJson);
             state.memberIds = (state.memberIds || []).filter(n => Number(n) !== id);
@@ -12103,6 +12147,84 @@ const Database = {
             }
             return { ok: true, clanId: clan, updated };
         }, 'clan-title:apply'));
+    },
+    updateClanBotControl({ clanId, characterId, classPlan } = {}) {
+        const clan = Number(clanId);
+        const id = Number(characterId);
+        if (!Number.isInteger(clan) || clan <= 0 || !Number.isInteger(id) || id <= 0) {
+            return Promise.resolve({ ok: false, code: 'invalid_target' });
+        }
+        return withCharacterFlush(id, () => inTransaction(() => {
+            const simulated = one(`SELECT simulated.clanId, simulated.mode
+                FROM clan_simulation_clans simulated
+                JOIN clans ON clans.id = simulated.clanId
+                WHERE simulated.clanId = ?`, [clan]);
+            if (!simulated || String(simulated.mode) !== 'player_managed') {
+                return { ok: false, code: 'target_not_player_managed' };
+            }
+            const member = one(`SELECT c.id, c.username, c.classId, c.level, c.clanId, l.accountName, l.statsJson
+                FROM characters c
+                LEFT JOIN bot_life_state l ON l.characterId = c.id
+                WHERE c.id = ?`, [id]);
+            if (!member) return { ok: false, code: 'character_not_found' };
+            if (Number(member.clanId || 0) !== clan) return { ok: false, code: 'not_clan_member' };
+            if (!generatedBotRow(member)) return { ok: false, code: 'target_not_bot' };
+
+            const life = one('SELECT * FROM bot_life_state WHERE characterId = ?', [id]);
+            if (!life) return { ok: false, code: 'bot_life_state_missing' };
+
+            const ClassProgression = require('./GameServer/ClassProgression');
+            const validation = ClassProgression.validateClassPlan(Number(member.classId), classPlan);
+            if (!validation.ok) return { ok: false, code: validation.code };
+
+            const stats = SavedStats.body(life.statsJson);
+            const previousClassPlan = stats.clanControl?.classPlan ?? null;
+            const nextClassPlan = validation.classPlan;
+            const changed = previousClassPlan !== nextClassPlan;
+            stats.clanControl = { ...(stats.clanControl || {}), classPlan: nextClassPlan };
+
+            const BotRoles = require('./GameServer/Bot/AI/BotRoles');
+            const nextRole = BotRoles.inferRole({
+                classId: Number(member.classId),
+                characterId: id,
+                accountName: life.accountName,
+                playerManagedClan: true,
+                stats: { ...stats, classId: Number(member.classId), clanId: clan }
+            });
+            stats.role = nextRole;
+
+            const GearAcquisitionPlanner = require('./GameServer/Bot/AI/GearAcquisitionPlanner');
+            const isClanPlan = Boolean(stats.equipmentPlan && (
+                GearAcquisitionPlanner.isClanOwnedPlan(stats.equipmentPlan)
+                || Number(stats.equipmentPlan?.clanGoal?.orderId || 0) > 0
+            ));
+            let equipmentPlanCleared = false;
+            if (changed && stats.equipmentPlan && !isClanPlan) {
+                delete stats.equipmentPlan;
+                equipmentPlanCleared = true;
+            }
+
+            const { body } = SavedStats.split(stats);
+            const expectedRevision = Math.max(0, Number(life.simulationRevision || 0));
+            const written = one(`UPDATE bot_life_state
+                SET statsJson = ?, simulationRevision = simulationRevision + 1, updatedAt = ?
+                WHERE characterId = ? AND simulationRevision = ?
+                RETURNING *`, [JSON.stringify(body), now(), id, expectedRevision]);
+            if (!written) return { ok: false, code: 'stale_snapshot' };
+
+            return {
+                ok: true,
+                clanId: clan,
+                characterId: id,
+                changed,
+                previousClassPlan,
+                classPlan: nextClassPlan,
+                clanControl: { ...stats.clanControl },
+                role: nextRole,
+                equipmentPlanCleared,
+                row: written
+            };
+        }, 'clan:bot-control'));
     },
     removeCharacterFromClan(id, clanJoinExpiryTime = 0) {
         return withCharacterFlush(id, () => inTransaction(() => {

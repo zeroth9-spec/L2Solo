@@ -275,7 +275,13 @@ function roleFor(state = {}) {
     const inputs = load().header.inputs;
     if (!inputs.roleLines) return role;
     const classId = state.stats?.classId ?? state.classId ?? null;
-    const future = BotRoles.kitClassId({ classId, characterId: state.characterId });
+    const future = BotRoles.kitClassId({
+        classId,
+        characterId: state.characterId,
+        accountName: state.accountName,
+        stats: state.stats,
+        playerManagedClan: state.playerManagedClan
+    });
     return lineOf(inputs, future ?? BotRoles.roleClassId(classId), role);
 }
 

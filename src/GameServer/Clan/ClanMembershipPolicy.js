@@ -6,13 +6,16 @@ function foreignGoal(state, plan, clanId = Number(state?.stats?.clanId || 0)) {
 // Membership is authoritative; joining keeps unrelated personal acquisition.
 function reconcileState(state, clanId = Number(state?.stats?.clanId || 0)) {
     const current = state.stats || {};
+    const clanChanged = Number(current.clanId || 0) !== clanId;
+    const staleClanControl = Object.hasOwn(current, 'clanControl') && (clanId <= 0 || clanChanged);
     const foreign = foreignGoal(state, current.equipmentPlan, clanId);
     const request = current.partyRequest;
     const invalidRequest = Number(request?.clanId || 0) > 0 && Number(request.clanId) !== clanId;
     const invalidObjective = current.clanPartyObjective && Number(current.clanPartyObjective.clanId) !== clanId;
-    if (Number(current.clanId || 0) === clanId && !foreign && !invalidRequest && !invalidObjective) return state;
+    if (!clanChanged && !staleClanControl && !foreign && !invalidRequest && !invalidObjective) return state;
     const stats = { ...current, clanId };
     let activity = state.activity;
+    if (staleClanControl) delete stats.clanControl;
     if (foreign) {
         delete stats.equipmentPlan;
         delete stats.craftReturn;

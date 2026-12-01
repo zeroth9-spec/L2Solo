@@ -439,11 +439,17 @@ const BotManager = {
     awardProfileSkills(characterId, botData = {}, currentClassId = botData.classId) {
         const level = invoke('GameServer/Progression/ProgressionCap').clampLevel(botData.level || 1);
         if (level <= 1) return Promise.resolve();
+        const classPlan = botData.classPlan !== undefined
+            ? botData.classPlan
+            : Database.isReady?.()
+                ? Database.fetchPlayerManagedClassPlanSync(characterId)
+                : invoke('GameServer/Bot/AI/BotRoles').effectiveClassPlan(botData.coldLifeState);
         return BotClassProgression.reconcile({
             characterId,
             classId: currentClassId,
             level,
-            seed: characterId
+            seed: characterId,
+            classPlan
         });
     },
 
@@ -498,7 +504,8 @@ const BotManager = {
             // runtime actor so active companions never keep a level-one kit.
             const skillsReady = this.awardProfileSkills(firstCharacter.id, {
                 classId: firstCharacter.classId,
-                level: firstCharacter.level
+                level: firstCharacter.level,
+                coldLifeState: botData.coldLifeState
             }, firstCharacter.classId);
             const spawnReady = skillsReady.then(() => Shared.fetchCharacters(username))
                 .then((reconciledCharacters) => {
@@ -618,6 +625,9 @@ const BotManager = {
                             spotId: botData.walkTo.spotId, destination: { ...botData.walkTo.destination },
                             coldTrip: botData.walkTo.trip || null, startedAt: Date.now(), lastCommandAt: 0 };
                         session.coldLifeState = botData.coldLifeState || null;
+                        session.clanControl = botData.coldLifeState?.stats?.clanControl
+                            ? { ...botData.coldLifeState.stats.clanControl }
+                            : null;
                         session.activationEconomyDecision = botData.economyDecision || null;
                         session.populationLocationPolicy = botData.populationLocationPolicy || 'return';
                         if (botData.spawnReady !== false) {
