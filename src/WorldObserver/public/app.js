@@ -105,6 +105,10 @@ const state = {
     clanOrderMessage: null,
     clanBotControlState: {},
     clanBotControlTimers: {},
+    clanBotControlDrafts: {},
+    assignableSpots: null,
+    assignableSpotsLoading: false,
+    assignableSpotsError: null,
     knowledgeNpcFocus: null,
     knowledgeNpcLoading: false,
     knowledgeNpcRequest: 0,
@@ -1681,6 +1685,7 @@ function resetClanBotControlState() {
     }
     state.clanBotControlState = {};
     state.clanBotControlTimers = {};
+    state.clanBotControlDrafts = {};
 }
 
 function clanBotControlErrorMessage(code, fallback = 'Could not update bot settings') {
@@ -1709,6 +1714,130 @@ function parseClanBotLevelLockInput(member, rawValue) {
         return { ok: false, code: 'level_lock_below_current' };
     }
     return { ok: true, value: parsed };
+}
+
+async function loadAssignableSpots({ force = false } = {}) {
+    if (!force && Array.isArray(state.assignableSpots)) {
+        return state.assignableSpots;
+    }
+    if (state.assignableSpotsLoading) {
+        return null;
+    }
+    state.assignableSpotsLoading = true;
+    state.assignableSpotsError = null;
+    try {
+        const response = await fetch('/observer/api/clans/assignable-spots');
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        if (!Array.isArray(data?.spots)) {
+            throw new Error('Invalid assignable spots catalog');
+        }
+        state.assignableSpots = data.spots;
+        return state.assignableSpots;
+    } catch (error) {
+        state.assignableSpotsError = error.message || 'Could not load hunting spots';
+        return null;
+    } finally {
+        state.assignableSpotsLoading = false;
+        if (state.clanOpen && state.clanDetail?.clan?.playerManaged) {
+            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within');
+            const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
+            if (state.clanOrderDraft || editing || savingBotControl) {
+                state.clanDetailDeferredRender = true;
+            } else {
+                renderClanDetail();
+            }
+        }
+    }
+}
+
+function formatAssignableSpotOption(spot) {
+    const minLevel = Math.max(1, Number(spot?.minLevel || spot?.avgLevel || 1));
+    const maxLevel = Math.max(minLevel, Number(spot?.maxLevel || minLevel));
+    const levelLabel = minLevel === maxLevel ? `Lv ${minLevel}` : `Lv ${minLevel}–${maxLevel}`;
+    const name = String(spot?.name || spot?.id || 'Hunting spot').trim();
+    const region = String(spot?.region || '').trim();
+    const areaName = String(spot?.areaName || '').trim();
+    const location = region || areaName;
+    const suffix = location && !name.toLowerCase().includes(location.toLowerCase()) ? ` (${location})` : '';
+    return `${levelLabel} · ${name}${suffix}`;
+}
+
+function clanBotSpotOptionsMarkup(member, { filter = '', assignedSpotId = null } = {}) {
+    const selectedId = typeof assignedSpotId === 'string' && assignedSpotId.trim() ? assignedSpotId.trim() : null;
+    const spots = state.assignableSpots;
+    if (!Array.isArray(spots)) {
+        if (selectedId) {
+            const loadingOption = state.assignableSpotsLoading
+                ? '<option value="" disabled>Loading hunting spots…</option>'
+                : '';
+            return `<option value="${escapeHtml(selectedId)}" selected>${text(member?.assignedSpotName || selectedId)}</option>${loadingOption}`;
+        }
+        const placeholder = state.assignableSpotsLoading
+            ? 'Loading spots…'
+            : (state.assignableSpotsError ? 'Spots unavailable' : 'Choose spot…');
+        return `<option value="" selected>${placeholder}</option>`;
+    }
+
+    const needle = String(filter || '').trim().toLowerCase();
+    const filteredSpots = needle
+        ? spots.filter((spot) => {
+            const haystack = [
+                spot.name,
+                spot.region,
+                spot.areaName,
+                spot.id,
+                `${spot.minLevel}-${spot.maxLevel}`,
+                `lv ${spot.minLevel}`,
+                `lv ${spot.maxLevel}`
+            ].filter(Boolean).join(' ').toLowerCase();
+            return haystack.includes(needle);
+        })
+        : spots;
+
+    const botLevel = Math.max(1, Number(member?.level || 1));
+    const nearMin = botLevel - 10;
+    const nearMax = botLevel + 8;
+    const nearSpots = [];
+    const otherSpots = [];
+    for (const spot of filteredSpots) {
+        const avgLevel = Number(spot?.avgLevel || spot?.minLevel || 1);
+        if (avgLevel >= nearMin && avgLevel <= nearMax) {
+            nearSpots.push(spot);
+        } else {
+            otherSpots.push(spot);
+        }
+    }
+
+    const renderOption = (spot) => {
+        const id = String(spot.id);
+        const selected = selectedId === id ? ' selected' : '';
+        return `<option value="${escapeHtml(id)}"${selected}>${text(formatAssignableSpotOption(spot))}</option>`;
+    };
+
+    const parts = [];
+    if (!selectedId) {
+        parts.push('<option value="" selected>Choose spot…</option>');
+    } else if (!filteredSpots.some((spot) => String(spot.id) === selectedId)) {
+        const existingSpot = spots.find((spot) => String(spot.id) === selectedId) || null;
+        const selectedLabel = existingSpot
+            ? formatAssignableSpotOption(existingSpot)
+            : (member?.assignedSpotName || selectedId);
+        parts.push(`<option value="${escapeHtml(selectedId)}" selected>${text(selectedLabel)}</option>`);
+    }
+
+    if (nearSpots.length) {
+        parts.push(`<optgroup label="Near level">${nearSpots.map(renderOption).join('')}</optgroup>`);
+    }
+    if (otherSpots.length) {
+        parts.push(`<optgroup label="All hunting spots">${otherSpots.map(renderOption).join('')}</optgroup>`);
+    }
+    if (!filteredSpots.length) {
+        parts.push('<option value="" disabled>No matching spots</option>');
+    }
+    return parts.join('');
 }
 
 function clanBotControlMarkup(member) {
@@ -1780,6 +1909,47 @@ function clanBotControlMarkup(member) {
         ? `<div class="clan-bot-control-slot clan-bot-control-toggle clan-bot-control-spoil-first"><label class="clan-bot-toggle-field${spoilFirst ? ' is-checked' : ''}" title="${text('Prioritize Spoil before regular combat attacks')}"><input class="clan-bot-checkbox" type="checkbox" data-clan-bot-spoil-first="${escapeHtml(botId)}" aria-label="${text(`Spoil first for ${member.name}`)}"${spoilFirst ? ' checked' : ''}${saving ? ' disabled' : ''}><span class="clan-bot-toggle-label">Spoil first</span></label></div>`
         : '';
 
+    const directivesList = Array.isArray(state.clanDetail?.botControlOptions?.directives)
+        ? state.clanDetail.botControlOptions.directives
+        : ['auto', 'farm_spot', 'earn_adena', 'standby_town'];
+    const savedDirective = member?.directive && directivesList.includes(member.directive)
+        ? member.directive
+        : 'auto';
+    const savedSpotId = typeof member?.assignedSpotId === 'string' && member.assignedSpotId.trim()
+        ? member.assignedSpotId.trim()
+        : null;
+    const draft = state.clanBotControlDrafts?.[botId] || null;
+    const isDraftFarmSpot = draft?.directive === 'farm_spot' && !(savedDirective === 'farm_spot' && savedSpotId);
+    const effectiveDirective = isDraftFarmSpot ? 'farm_spot' : savedDirective;
+    const spotFilter = typeof draft?.spotFilter === 'string' ? draft.spotFilter : '';
+
+    const directiveOptions = directivesList.map((dir) => {
+        const selected = effectiveDirective === dir ? ' selected' : '';
+        return `<option value="${escapeHtml(dir)}"${selected}>${text(uiLabel('directive', dir))}</option>`;
+    }).join('');
+    const directiveSlot = `<div class="clan-bot-control-slot clan-bot-control-directive"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Directive</span><select class="clan-bot-select clan-bot-directive-select" data-clan-bot-directive="${escapeHtml(botId)}" aria-label="${text(`Directive for ${member.name}`)}"${saving ? ' disabled' : ''}>${directiveOptions}</select></label></div>`;
+
+    const spotSlot = effectiveDirective === 'farm_spot'
+        ? `<div class="clan-bot-control-slot clan-bot-control-spot${isDraftFarmSpot ? ' is-draft' : ''}"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Spot</span><input class="clan-bot-spot-filter" type="search" value="${escapeHtml(spotFilter)}" placeholder="Filter spot…" data-clan-bot-spot-filter="${escapeHtml(botId)}" aria-label="${text(`Filter hunting spots for ${member.name}`)}"${saving ? ' disabled' : ''}><select class="clan-bot-select clan-bot-spot-select${isDraftFarmSpot ? ' is-draft' : ''}" data-clan-bot-assigned-spot="${escapeHtml(botId)}" aria-label="${text(`Assigned hunting spot for ${member.name}`)}"${saving ? ' disabled' : ''}>${clanBotSpotOptionsMarkup(member, { filter: spotFilter, assignedSpotId: isDraftFarmSpot ? null : savedSpotId })}</select></label></div>`
+        : '';
+
+    const rawTownsList = Array.isArray(state.clanDetail?.botControlOptions?.standbyTowns)
+        ? state.clanDetail.botControlOptions.standbyTowns
+        : [];
+    const currentTown = typeof member?.standbyTown === 'string' && member.standbyTown.trim()
+        ? member.standbyTown.trim()
+        : '';
+    const standbyTownsList = currentTown && !rawTownsList.includes(currentTown)
+        ? [...rawTownsList, currentTown].sort((a, b) => a.localeCompare(b))
+        : rawTownsList;
+    const townOptions = standbyTownsList.map((town) => {
+        const selected = currentTown === town ? ' selected' : '';
+        return `<option value="${escapeHtml(town)}"${selected}>${text(town)}</option>`;
+    }).join('');
+    const standbyTownSlot = effectiveDirective === 'standby_town'
+        ? `<div class="clan-bot-control-slot clan-bot-control-standby-town"><label class="clan-bot-control-field"><span class="clan-bot-control-label">Town</span><select class="clan-bot-select clan-bot-town-select" data-clan-bot-standby-town="${escapeHtml(botId)}" aria-label="${text(`Standby town for ${member.name}`)}"${saving ? ' disabled' : ''}><option value=""${!currentTown ? ' selected' : ''}>Auto (Clan Hall / Nearest)</option>${townOptions}</select></label></div>`
+        : '';
+
     const statusMarkup = saving
         ? '<span class="clan-bot-control-status is-saving" role="status">Saving…</span>'
         : controlState?.message
@@ -1787,7 +1957,7 @@ function clanBotControlMarkup(member) {
             : '';
     const statusSlot = statusMarkup ? `<div class="clan-bot-control-slot clan-bot-control-status-slot">${statusMarkup}</div>` : '';
 
-    return `<div class="clan-bot-controls" data-clan-bot-controls="${escapeHtml(botId)}" role="group" aria-label="${text(`Bot controls for ${member.name}`)}"><div class="clan-bot-control-slot clan-bot-control-class-plan">${classPlanControl}</div>${levelLockSlot}${stanceSlot}${supportControls}${spoilerControl}${statusSlot}</div>`;
+    return `<div class="clan-bot-controls" data-clan-bot-controls="${escapeHtml(botId)}" role="group" aria-label="${text(`Bot controls for ${member.name}`)}"><div class="clan-bot-control-slot clan-bot-control-class-plan">${classPlanControl}</div>${levelLockSlot}${stanceSlot}${supportControls}${spoilerControl}${directiveSlot}${spotSlot}${standbyTownSlot}${statusSlot}</div>`;
 }
 
 function clanMemberRowMarkup(member, { playerManaged = false, includeLeaderCrown = true } = {}) {
@@ -1826,7 +1996,11 @@ function applyClanBotControlResult(clanId, botId, result) {
             combatStance: Object.hasOwn(result, 'combatStance') ? (result.combatStance ?? null) : member.combatStance,
             buffMode: Object.hasOwn(result, 'buffMode') ? (result.buffMode ?? null) : member.buffMode,
             supportOnly: typeof result.supportOnly === 'boolean' ? result.supportOnly : member.supportOnly,
-            spoilFirst: typeof result.spoilFirst === 'boolean' ? result.spoilFirst : member.spoilFirst
+            spoilFirst: typeof result.spoilFirst === 'boolean' ? result.spoilFirst : member.spoilFirst,
+            directive: Object.hasOwn(result, 'directive') ? (result.directive || 'auto') : member.directive,
+            assignedSpotId: Object.hasOwn(result, 'assignedSpotId') ? (result.assignedSpotId ?? null) : member.assignedSpotId,
+            assignedSpotName: Object.hasOwn(result, 'assignedSpotName') ? (result.assignedSpotName ?? null) : member.assignedSpotName,
+            standbyTown: Object.hasOwn(result, 'standbyTown') ? (result.standbyTown ?? null) : member.standbyTown
         };
     };
     if (Array.isArray(detail.members)) detail.members = detail.members.map(patchMember);
@@ -1883,11 +2057,21 @@ async function updateClanBotSettings(botId, patchInput) {
         }
         state.clanRequest += 1;
         applyClanBotControlResult(clanId, id, result);
+        if ((Object.hasOwn(patch, 'directive') || Object.hasOwn(patch, 'assignedSpotId')) && state.clanBotControlDrafts?.[id]) {
+            const nextDrafts = { ...(state.clanBotControlDrafts || {}) };
+            const currentDraft = { ...(nextDrafts[id] || {}) };
+            delete currentDraft.directive;
+            if (currentDraft.spotFilter) nextDrafts[id] = currentDraft;
+            else delete nextDrafts[id];
+            state.clanBotControlDrafts = nextDrafts;
+        }
         let savedMessage = 'Saved';
         if (patchKeys.length === 1 && Object.hasOwn(patch, 'classPlan') && result.classPlan === null) {
             savedMessage = 'Auto';
         } else if (patchKeys.length === 1 && Object.hasOwn(patch, 'levelLock') && result.levelLock === null) {
             savedMessage = 'Cap cleared';
+        } else if (patchKeys.length === 1 && Object.hasOwn(patch, 'directive') && result.directive === 'auto') {
+            savedMessage = 'Auto';
         }
         state.clanBotControlState = {
             ...(state.clanBotControlState || {}),
@@ -1967,6 +2151,81 @@ async function updateClanBotLevelLock(botId, rawValue) {
     return updateClanBotSettings(id, { levelLock: parsed.value });
 }
 
+async function updateClanBotDirective(botId, rawDirective) {
+    const id = Number(botId);
+    if (!id || state.clanBotControlState?.[id]?.saving) return;
+    const member = (state.clanDetail?.members || []).find((entry) => Number(entry?.id) === id)
+        || (state.clanDetail?.bots || []).find((entry) => Number(entry?.id) === id);
+    const nextDirective = String(rawDirective || 'auto').trim() || 'auto';
+    const savedDirective = member?.directive || 'auto';
+    const savedSpotId = typeof member?.assignedSpotId === 'string' && member.assignedSpotId.trim()
+        ? member.assignedSpotId.trim()
+        : null;
+
+    if (nextDirective === 'farm_spot') {
+        if (!Array.isArray(state.assignableSpots) && !state.assignableSpotsLoading) {
+            loadAssignableSpots();
+        }
+        if (!savedSpotId) {
+            const nextDrafts = {
+                ...(state.clanBotControlDrafts || {}),
+                [id]: { ...(state.clanBotControlDrafts?.[id] || {}), directive: 'farm_spot' }
+            };
+            state.clanBotControlDrafts = nextDrafts;
+            if (state.clanBotControlState?.[id]?.status === 'error') {
+                const nextControlState = { ...(state.clanBotControlState || {}) };
+                delete nextControlState[id];
+                state.clanBotControlState = nextControlState;
+            }
+            renderClanDetail();
+            return;
+        }
+        if (state.clanBotControlDrafts?.[id]?.directive) {
+            const nextDrafts = { ...(state.clanBotControlDrafts || {}) };
+            const currentDraft = { ...(nextDrafts[id] || {}) };
+            delete currentDraft.directive;
+            if (currentDraft.spotFilter) nextDrafts[id] = currentDraft;
+            else delete nextDrafts[id];
+            state.clanBotControlDrafts = nextDrafts;
+        }
+        if (savedDirective === 'farm_spot') {
+            renderClanDetail();
+            return;
+        }
+        return updateClanBotSettings(id, { directive: 'farm_spot', assignedSpotId: savedSpotId });
+    }
+
+    if (state.clanBotControlDrafts?.[id]) {
+        const nextDrafts = { ...(state.clanBotControlDrafts || {}) };
+        delete nextDrafts[id];
+        state.clanBotControlDrafts = nextDrafts;
+    }
+    if (savedDirective === nextDirective) {
+        if (state.clanBotControlState?.[id]?.status === 'error') {
+            const nextControlState = { ...(state.clanBotControlState || {}) };
+            delete nextControlState[id];
+            state.clanBotControlState = nextControlState;
+        }
+        renderClanDetail();
+        return;
+    }
+    return updateClanBotSettings(id, { directive: nextDirective });
+}
+
+async function updateClanBotAssignedSpot(botId, rawSpotId) {
+    const id = Number(botId);
+    const spotId = String(rawSpotId || '').trim();
+    if (!id || !spotId) return;
+    return updateClanBotSettings(id, { directive: 'farm_spot', assignedSpotId: spotId });
+}
+
+async function updateClanBotStandbyTown(botId, rawTown) {
+    const id = Number(botId);
+    if (!id) return;
+    const standbyTown = String(rawTown || '').trim() || null;
+    return updateClanBotSettings(id, { directive: 'standby_town', standbyTown });
+}
+
 async function loadClanDetail(id, { updateRoute = true } = {}) {
     const clanId = Number(id);
     if (!clanId) return;
@@ -1989,6 +2248,9 @@ async function loadClanDetail(id, { updateRoute = true } = {}) {
         if (requestId !== state.clanRequest || Number(state.selectedClanId) !== clanId) return;
         state.clanDetail = detail;
         state.clanDetailSignature = clanOverviewSignature(clanItems().find((clan) => Number(clan.id) === clanId));
+        if (detail?.clan?.playerManaged && !Array.isArray(state.assignableSpots)) {
+            loadAssignableSpots();
+        }
         if (state.clanOpen && detail.clan?.name) document.title = `${detail.clan.name} · Clans · World Observer`;
     } catch (error) {
         if (requestId === state.clanRequest) state.clanError = error.message;
@@ -4277,6 +4539,21 @@ els.clansModal?.addEventListener('change', (event) => {
         });
         return;
     }
+    const botDirectiveSelect = event.target.closest('[data-clan-bot-directive]');
+    if (botDirectiveSelect) {
+        updateClanBotDirective(botDirectiveSelect.dataset.clanBotDirective, botDirectiveSelect.value);
+        return;
+    }
+    const botAssignedSpotSelect = event.target.closest('[data-clan-bot-assigned-spot]');
+    if (botAssignedSpotSelect) {
+        updateClanBotAssignedSpot(botAssignedSpotSelect.dataset.clanBotAssignedSpot, botAssignedSpotSelect.value);
+        return;
+    }
+    const botStandbyTownSelect = event.target.closest('[data-clan-bot-standby-town]');
+    if (botStandbyTownSelect) {
+        updateClanBotStandbyTown(botStandbyTownSelect.dataset.clanBotStandbyTown, botStandbyTownSelect.value);
+        return;
+    }
     const input = event.target.closest('[data-clan-crest-file]');
     if (input) loadClanCrestFile(input.files?.[0]);
     const member = event.target.closest('[data-clan-order-member]');
@@ -4301,6 +4578,8 @@ els.clansModal?.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && event.target.matches('[data-clan-bot-level-lock]')) {
         event.preventDefault();
         event.target.blur();
+    } else if (event.key === 'Enter' && event.target.matches('[data-clan-bot-spot-filter]')) {
+        event.preventDefault();
     }
 });
 
@@ -4313,6 +4592,32 @@ els.clansModal?.addEventListener('focusout', () => {
 });
 
 els.clansModal?.addEventListener('input', (event) => {
+    const botSpotFilter = event.target.closest('[data-clan-bot-spot-filter]');
+    if (botSpotFilter) {
+        const botId = Number(botSpotFilter.dataset.clanBotSpotFilter);
+        if (!botId) return;
+        const spotFilter = botSpotFilter.value;
+        state.clanBotControlDrafts = {
+            ...(state.clanBotControlDrafts || {}),
+            [botId]: { ...(state.clanBotControlDrafts?.[botId] || {}), spotFilter }
+        };
+        const member = (state.clanDetail?.members || []).find((entry) => Number(entry?.id) === botId)
+            || (state.clanDetail?.bots || []).find((entry) => Number(entry?.id) === botId);
+        const savedDirective = member?.directive || 'auto';
+        const savedSpotId = typeof member?.assignedSpotId === 'string' && member.assignedSpotId.trim()
+            ? member.assignedSpotId.trim()
+            : null;
+        const isDraftFarmSpot = state.clanBotControlDrafts?.[botId]?.directive === 'farm_spot'
+            && !(savedDirective === 'farm_spot' && savedSpotId);
+        const select = botSpotFilter.closest('.clan-bot-control-spot')?.querySelector('[data-clan-bot-assigned-spot]');
+        if (select) {
+            select.innerHTML = clanBotSpotOptionsMarkup(member, {
+                filter: spotFilter,
+                assignedSpotId: isDraftFarmSpot ? null : savedSpotId
+            });
+        }
+        return;
+    }
     if (event.target.id === 'clanCrestPrompt') {
         state.clanCrestGeneration.prompt = event.target.value;
         return;

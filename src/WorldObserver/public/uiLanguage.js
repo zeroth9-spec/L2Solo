@@ -131,6 +131,11 @@
             invalid_buff_mode: 'Choose a valid buff mode',
             invalid_support_only: 'Support-only setting must be on or off',
             invalid_spoil_first: 'Spoil-first setting must be on or off',
+            invalid_directive: 'Choose a valid directive',
+            invalid_assigned_spot: 'Choose a valid hunting spot',
+            raid_spot_not_allowed: 'Raid boss locations cannot be assigned as a farming spot',
+            assigned_spot_required: 'Choose a hunting spot to activate Farm spot',
+            invalid_standby_town: 'Choose a valid standby town or Auto',
             stale_snapshot: 'Bot state changed while saving. Try again',
             stale_revision: 'Bot state changed while saving. Try again'
         }),
@@ -145,6 +150,12 @@
             physical: 'Physical',
             magic: 'Magic',
             minimal: 'Minimal'
+        }),
+        directive: Object.freeze({
+            auto: 'Auto',
+            farm_spot: 'Farm spot',
+            earn_adena: 'Earn Adena',
+            standby_town: 'Standby in town'
         })
     });
 

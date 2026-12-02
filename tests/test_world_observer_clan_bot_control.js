@@ -25,6 +25,8 @@ const World = invoke('GameServer/World/World');
 const PlayerActivitySignal = invoke('GameServer/Bot/Population/PlayerActivitySignal');
 const PopulationConfig = invoke('GameServer/Bot/Population/PopulationConfig');
 const ProgressionCap = invoke('GameServer/Progression/ProgressionCap');
+const SpotService = invoke('GameServer/Bot/AI/SpotService');
+const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Observer = invoke('WorldObserver/WorldObserverServer');
 
 function callRoute(method, url, { body, address = '127.0.0.1', headers = {} } = {}) {
@@ -157,28 +159,101 @@ async function runApiTests() {
     await ClanService.reload();
 
     const originalUser = World.user;
+    const originalWorldNpc = World.npc;
+    const originalSpotServiceSpots = SpotService.spots;
     const originalDeveloperDiagnostics = PopulationConfig.developerDiagnostics;
     try {
         PopulationConfig.developerDiagnostics = true;
+        const MinionManager = invoke('GameServer/World/RaidBossMinionManager');
+        const fieldMobs = DataCache.npcs.filter((row) => row.template?.kind === 'Monster'
+            && !row.template?.raidBoss
+            && row.template?.title !== 'Quest Monster'
+            && !MinionManager.groupsByBoss.has(Number(row.selfId))
+            && row.template.level >= 28 && row.template.level <= 36).slice(0, 3);
+        assert(fieldMobs.length >= 2, 'DataCache must contain at least 2 ordinary level 28-36 mob templates');
+        const makeSpawnDef = (npcRow, baseX, baseY, baseZ) => ({
+            npc: npcRow,
+            spawn: {
+                selfId: npcRow.selfId,
+                respawn: 60,
+                total: 4,
+                coords: [
+                    { locX: baseX, locY: baseY, locZ: baseZ, head: 0 },
+                    { locX: baseX + 150, locY: baseY, locZ: baseZ, head: 0 },
+                    { locX: baseX, locY: baseY + 150, locZ: baseZ, head: 0 },
+                    { locX: baseX + 150, locY: baseY + 150, locZ: baseZ, head: 0 }
+                ]
+            },
+            bounds: []
+        });
+        World.npc = {
+            spawns: [],
+            grid: {},
+            definitions: [
+                makeSpawnDef(fieldMobs[0], 110000, 148600, -3400),
+                makeSpawnDef(fieldMobs[1], 45000, 142885, -2700),
+                ...(fieldMobs[2] ? [makeSpawnDef(fieldMobs[2], 110000, 53171, -1496)] : [])
+            ]
+        };
+        SpotService.reset();
+        SpotProfiles.reset();
+
         const effectiveCap = ProgressionCap.effectiveLevelCap();
         const synced = await Database.syncPlayerManagedClan(ids.managedClan);
         assert.strictEqual(synced.ok, true);
 
-        // 1. GET player_managed clan detail returns Stage 1 & Stage 2 control fields for bots only.
+        // 0. Assignable spots endpoint: GET returns non-raid spots with ETag/304, POST -> 405.
+        const spotsMethodRes = await callRoute('POST', '/observer/api/clans/assignable-spots');
+        assert.strictEqual(spotsMethodRes.status, 405);
+        assert.strictEqual(spotsMethodRes.headers.Allow, 'GET');
+
+        const spotsRes = await callRoute('GET', '/observer/api/clans/assignable-spots');
+        assert.strictEqual(spotsRes.status, 200);
+        assert.strictEqual(spotsRes.headers['Cache-Control'], 'no-cache');
+        assert(spotsRes.headers.ETag, 'assignable-spots must expose an ETag');
+        const spotsPayload = parseJson(spotsRes);
+        assert(Array.isArray(spotsPayload.spots) && spotsPayload.spots.length >= 2, 'assignable-spots must return hunting spots');
+        assert.strictEqual(spotsPayload.spots.some((s) => SpotProfiles.findById(s.id)?.raidBoss === true), false,
+            'assignable-spots must exclude raid boss spots');
+        for (let i = 1; i < spotsPayload.spots.length; i += 1) {
+            const prev = spotsPayload.spots[i - 1];
+            const curr = spotsPayload.spots[i];
+            assert(
+                prev.avgLevel < curr.avgLevel
+                || (prev.avgLevel === curr.avgLevel && prev.name.localeCompare(curr.name) <= 0),
+                'assignable-spots must be sorted by avgLevel, name'
+            );
+        }
+        assert.deepStrictEqual(Object.keys(spotsPayload.spots[0]).sort(), ['areaName', 'avgLevel', 'id', 'maxLevel', 'minLevel', 'name', 'region']);
+        const spotsCachedRes = await callRoute('GET', '/observer/api/clans/assignable-spots', {
+            headers: { 'if-none-match': spotsRes.headers.ETag }
+        });
+        assert.strictEqual(spotsCachedRes.status, 304);
+        assert.strictEqual(spotsCachedRes.body, undefined);
+
+        const primaryFieldSpot = spotsPayload.spots[0];
+        const raidSpot = SpotProfiles.ensure().find((s) => s.raidBoss === true);
+        assert.ok(raidSpot, 'SpotProfiles must contain at least one raid boss spot for rejection checks');
+
+        // 1. GET player_managed clan detail returns Stage 1, Stage 2 & Stage 3 control fields for bots only.
         const managedRes = await callRoute('GET', `/observer/api/clan/${ids.managedClan}`);
         assert.strictEqual(managedRes.status, 200);
         const managedDetail = parseJson(managedRes);
-        assert.deepStrictEqual(managedDetail.botControlOptions, {
-            combatStances: ['balanced', 'aggressive', 'defensive', 'ranged'],
-            buffModes: ['auto', 'physical', 'magic', 'minimal']
-        });
+        assert.deepStrictEqual(managedDetail.botControlOptions.combatStances, ['balanced', 'aggressive', 'defensive', 'ranged']);
+        assert.deepStrictEqual(managedDetail.botControlOptions.buffModes, ['auto', 'physical', 'magic', 'minimal']);
+        assert.deepStrictEqual(managedDetail.botControlOptions.directives, ['auto', 'farm_spot', 'earn_adena', 'standby_town']);
+        assert(Array.isArray(managedDetail.botControlOptions.standbyTowns));
+        assert(managedDetail.botControlOptions.standbyTowns.includes('Giran'));
+        assert(managedDetail.botControlOptions.standbyTowns.includes('Aden'));
+        assert(managedDetail.botControlOptions.standbyTowns.includes('Floran Village'));
 
         const humanMember = managedDetail.members.find((m) => m.id === ids.leader);
         assert.strictEqual(humanMember.isBot, false);
         for (const field of [
             'classPlan', 'classPlanEditable', 'availableBranches',
             'levelLock', 'minLevelLock', 'maxLevelLock',
-            'combatStance', 'buffMode', 'supportOnly', 'spoilFirst'
+            'combatStance', 'buffMode', 'supportOnly', 'spoilFirst',
+            'directive', 'assignedSpotId', 'assignedSpotName', 'standbyTown'
         ]) {
             assert.strictEqual(Object.hasOwn(humanMember, field), false, `human member must not expose ${field}`);
         }
@@ -193,6 +268,10 @@ async function runApiTests() {
         assert.strictEqual(mysticMember.buffMode, null);
         assert.strictEqual(mysticMember.supportOnly, false);
         assert.strictEqual(mysticMember.spoilFirst, false);
+        assert.strictEqual(mysticMember.directive, 'auto');
+        assert.strictEqual(mysticMember.assignedSpotId, null);
+        assert.strictEqual(mysticMember.assignedSpotName, null);
+        assert.strictEqual(mysticMember.standbyTown, null);
         assert(mysticMember.availableBranches.some((b) => (
             b.targetClassId === 110
             && b.targetClassName === 'Storm Screamer'
@@ -235,7 +314,8 @@ async function runApiTests() {
         for (const field of [
             'classPlan', 'classPlanEditable', 'availableBranches',
             'levelLock', 'minLevelLock', 'maxLevelLock',
-            'combatStance', 'buffMode', 'supportOnly', 'spoilFirst'
+            'combatStance', 'buffMode', 'supportOnly', 'spoilFirst',
+            'directive', 'assignedSpotId', 'assignedSpotName', 'standbyTown'
         ]) {
             assert.strictEqual(Object.hasOwn(autoBot, field), false, `autonomous bot must not expose ${field}`);
         }
@@ -383,6 +463,77 @@ async function runApiTests() {
         assert.strictEqual(lockedStage2Body.combatStance, 'aggressive');
         assert.strictEqual(lockedStage2Body.classPlanEditable, false);
 
+        // 4c. Stage 3 directives: farm_spot + assignedSpotId, earn_adena, standby_town + standbyTown, return to auto.
+        await Observer.snapshotJson();
+        const statsBeforeStage3 = Observer.snapshotCacheStats();
+        assert.strictEqual(statsBeforeStage3.hasValue, true);
+
+        const farmSpotRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'farm_spot', assignedSpotId: primaryFieldSpot.id })
+        });
+        assert.strictEqual(farmSpotRes.status, 200);
+        const farmSpotBody = parseJson(farmSpotRes);
+        assert.strictEqual(farmSpotBody.ok, true);
+        assert.strictEqual(farmSpotBody.directive, 'farm_spot');
+        assert.strictEqual(farmSpotBody.assignedSpotId, primaryFieldSpot.id);
+        assert.strictEqual(farmSpotBody.assignedSpotName, primaryFieldSpot.name);
+        assert.strictEqual(farmSpotBody.standbyTown, null);
+        assert.strictEqual(farmSpotBody.classPlan, 93, 'Stage 3 update must preserve classPlan');
+        assert.strictEqual(farmSpotBody.levelLock, 52, 'Stage 3 update must preserve levelLock');
+        assert.strictEqual(farmSpotBody.combatStance, 'ranged', 'Stage 3 update must preserve combatStance');
+        assert.strictEqual(farmSpotBody.buffMode, 'magic', 'Stage 3 update must preserve buffMode');
+        assert.strictEqual(farmSpotBody.supportOnly, true, 'Stage 3 update must preserve supportOnly');
+        assert.strictEqual(farmSpotBody.spoilFirst, true, 'Stage 3 update must preserve spoilFirst');
+        assert.strictEqual(Observer.snapshotCacheStats().hasValue, false, 'snapshot cache must invalidate on Stage 3 directive change');
+
+        const farmSpotGetRes = await callRoute('GET', `/observer/api/clan/${ids.managedClan}`);
+        const farmSpotRogue = parseJson(farmSpotGetRes).members.find((m) => m.id === ids.botRogue);
+        assert.strictEqual(farmSpotRogue.directive, 'farm_spot');
+        assert.strictEqual(farmSpotRogue.assignedSpotId, primaryFieldSpot.id);
+        assert.strictEqual(farmSpotRogue.assignedSpotName, primaryFieldSpot.name);
+
+        const earnAdenaRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'earn_adena' })
+        });
+        assert.strictEqual(earnAdenaRes.status, 200);
+        const earnAdenaBody = parseJson(earnAdenaRes);
+        assert.strictEqual(earnAdenaBody.directive, 'earn_adena');
+        assert.strictEqual(earnAdenaBody.assignedSpotId, primaryFieldSpot.id, 'switching directive must preserve saved assignedSpotId');
+        assert.strictEqual(earnAdenaBody.classPlan, 93);
+        assert.strictEqual(earnAdenaBody.levelLock, 52);
+
+        const standbyTownRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'standby_town', standbyTown: 'Giran' })
+        });
+        assert.strictEqual(standbyTownRes.status, 200);
+        const standbyTownBody = parseJson(standbyTownRes);
+        assert.strictEqual(standbyTownBody.directive, 'standby_town');
+        assert.strictEqual(standbyTownBody.standbyTown, 'Giran');
+        assert.strictEqual(standbyTownBody.classPlan, 93);
+        assert.strictEqual(standbyTownBody.combatStance, 'ranged');
+
+        const standbyAutoTownRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'standby_town', standbyTown: null })
+        });
+        assert.strictEqual(standbyAutoTownRes.status, 200);
+        assert.strictEqual(parseJson(standbyAutoTownRes).standbyTown, null);
+
+        const autoDirectiveRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'auto', assignedSpotId: null })
+        });
+        assert.strictEqual(autoDirectiveRes.status, 200);
+        const autoDirectiveBody = parseJson(autoDirectiveRes);
+        assert.strictEqual(autoDirectiveBody.directive, 'auto');
+        assert.strictEqual(autoDirectiveBody.assignedSpotId, null);
+        assert.strictEqual(autoDirectiveBody.assignedSpotName, null);
+        assert.strictEqual(autoDirectiveBody.standbyTown, null);
+        assert.strictEqual(autoDirectiveBody.classPlan, 93);
+
         // 5. Reset fields back to null / false without overwriting others.
         const resetStage2Res = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
             headers: postHeaders,
@@ -515,6 +666,48 @@ async function runApiTests() {
         assert.strictEqual(badSpoilRes.status, 400);
         assert.strictEqual(parseJson(badSpoilRes).code, 'invalid_spoil_first');
 
+        const badDirectiveRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'camp_raid' })
+        });
+        assert.strictEqual(badDirectiveRes.status, 400);
+        assert.strictEqual(parseJson(badDirectiveRes).code, 'invalid_directive');
+
+        const missingSpotRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'farm_spot' })
+        });
+        assert.strictEqual(missingSpotRes.status, 400);
+        assert.strictEqual(parseJson(missingSpotRes).code, 'assigned_spot_required');
+
+        const nullSpotRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'farm_spot', assignedSpotId: null })
+        });
+        assert.strictEqual(nullSpotRes.status, 400);
+        assert.strictEqual(parseJson(nullSpotRes).code, 'assigned_spot_required');
+
+        const unknownSpotRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'farm_spot', assignedSpotId: 'spot:nonexistent:999' })
+        });
+        assert.strictEqual(unknownSpotRes.status, 400);
+        assert.strictEqual(parseJson(unknownSpotRes).code, 'invalid_assigned_spot');
+
+        const raidSpotRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'farm_spot', assignedSpotId: raidSpot.id })
+        });
+        assert.strictEqual(raidSpotRes.status, 400);
+        assert.strictEqual(parseJson(raidSpotRes).code, 'raid_spot_not_allowed');
+
+        const badTownRes = await callRoute('POST', `/observer/api/clan/${ids.managedClan}/bots/${ids.botRogue}/settings`, {
+            headers: postHeaders,
+            body: JSON.stringify({ directive: 'standby_town', standbyTown: 'Atlantis' })
+        });
+        assert.strictEqual(badTownRes.status, 400);
+        assert.strictEqual(parseJson(badTownRes).code, 'invalid_standby_town');
+
         const autonomousClan = await callRoute('POST', `/observer/api/clan/${ids.autoClan}/bots/${ids.autoRogue}/settings`, {
             headers: postHeaders,
             body: JSON.stringify({ classPlan: 92 })
@@ -545,6 +738,9 @@ async function runApiTests() {
     } finally {
         PopulationConfig.developerDiagnostics = originalDeveloperDiagnostics;
         World.user = originalUser;
+        World.npc = originalWorldNpc;
+        SpotService.spots = originalSpotServiceSpots;
+        SpotProfiles.reset();
         PlayerActivitySignal.reset();
         await Database.close();
         fs.rmSync(isolated.directory, { recursive: true, force: true });
@@ -580,7 +776,11 @@ async function runUiChecks() {
         combatStance: null,
         buffMode: null,
         supportOnly: false,
-        spoilFirst: false
+        spoilFirst: false,
+        directive: 'auto',
+        assignedSpotId: null,
+        assignedSpotName: null,
+        standbyTown: null
     };
     const lockedBot = {
         id: 202,
@@ -603,7 +803,11 @@ async function runUiChecks() {
         combatStance: 'aggressive',
         buffMode: null,
         supportOnly: false,
-        spoilFirst: false
+        spoilFirst: false,
+        directive: 'auto',
+        assignedSpotId: null,
+        assignedSpotName: null,
+        standbyTown: null
     };
     const healerBot = {
         id: 203,
@@ -691,14 +895,21 @@ async function runUiChecks() {
     const context = vm.createContext({
         state: {
             selectedClanId: 7,
+            clanOpen: true,
             clanRequest: 1,
             clanBotControlState: {},
             clanBotControlTimers: {},
+            clanBotControlDrafts: {},
+            assignableSpots: null,
+            assignableSpotsLoading: false,
+            assignableSpotsError: null,
             clanDetail: {
                 clan: { id: 7, playerManaged: true },
                 botControlOptions: {
                     combatStances: ['balanced', 'aggressive', 'defensive', 'ranged'],
-                    buffModes: ['auto', 'physical', 'magic', 'minimal']
+                    buffModes: ['auto', 'physical', 'magic', 'minimal'],
+                    directives: ['auto', 'farm_spot', 'earn_adena', 'standby_town'],
+                    standbyTowns: ['Aden', 'Dion', 'Floran Village', 'Giran', 'Oren']
                 },
                 members: [playerMember, editableBot, lockedBot, healerBot, bufferBot, spoilerBot],
                 bots: [editableBot, lockedBot, healerBot, bufferBot, spoilerBot],
@@ -720,8 +931,10 @@ async function runUiChecks() {
     for (const name of [
         'escapeHtml', 'text', 'number', 'uiLabel',
         'resetClanBotControlState', 'clanBotControlErrorMessage', 'parseClanBotLevelLockInput',
+        'loadAssignableSpots', 'formatAssignableSpotOption', 'clanBotSpotOptionsMarkup',
         'clanBotControlMarkup', 'clanMemberRowMarkup', 'applyClanBotControlResult',
-        'updateClanBotSettings', 'updateClanBotLevelLock'
+        'updateClanBotSettings', 'updateClanBotLevelLock',
+        'updateClanBotDirective', 'updateClanBotAssignedSpot', 'updateClanBotStandbyTown'
     ]) {
         const declaration = new RegExp(`^(?:async )?function ${name}\\(`, 'm').exec(appSource);
         assert(declaration, `UI function ${name} must exist in app.js`);
@@ -898,6 +1111,155 @@ async function runUiChecks() {
     assert.strictEqual(context.state.clanDetail.members[1].classPlan, 92, 'failed update must not overwrite saved plan');
     assert.strictEqual(context.state.clanBotControlState[201].status, 'error');
     assert.strictEqual(context.state.clanBotControlState[201].message, 'Class branch is locked after the 2nd class transfer');
+
+    // Stage 3 UI: default 'auto' renders directive selector without spot or standby town slots.
+    const defaultDirectiveMarkup = context.clanBotControlMarkup(context.state.clanDetail.members[1]);
+    assert(defaultDirectiveMarkup.includes('data-clan-bot-directive="201"'));
+    assert(defaultDirectiveMarkup.includes('<option value="auto" selected>Auto</option>'));
+    assert(!defaultDirectiveMarkup.includes('data-clan-bot-assigned-spot="201"'));
+    assert(!defaultDirectiveMarkup.includes('data-clan-bot-standby-town="201"'));
+
+    // Stage 3 UI: loadAssignableSpots loads once per session and caches in state.assignableSpots.
+    let spotFetches = 0;
+    const mockSpots = [
+        { id: 'spot:near:1', name: 'Execution Grounds', minLevel: 26, maxLevel: 32, avgLevel: 29, areaName: 'Execution Grounds', region: 'Dion' },
+        { id: 'spot:near:2', name: 'Plains of the<script>Lizardmen</script>', minLevel: 35, maxLevel: 38, avgLevel: 37, areaName: 'Plains', region: 'Oren' },
+        { id: 'spot:far:3', name: 'Hot Springs', minLevel: 72, maxLevel: 76, avgLevel: 74, areaName: 'Hot Springs', region: 'Goddard' }
+    ];
+    context.fetch = async (url) => {
+        spotFetches += 1;
+        assert.strictEqual(url, '/observer/api/clans/assignable-spots');
+        return {
+            ok: true,
+            status: 200,
+            async json() {
+                return { spots: mockSpots };
+            }
+        };
+    };
+    await context.loadAssignableSpots();
+    await context.loadAssignableSpots();
+    assert.strictEqual(spotFetches, 1, 'assignable spots must only be fetched once per session');
+    assert.strictEqual(context.state.assignableSpots.length, 3);
+
+    // Selecting farm_spot when bot has no assignedSpotId enters local draft state without sending POST.
+    context.fetch = async () => {
+        throw new Error('Selecting farm_spot without assignedSpotId must not send POST');
+    };
+    await context.updateClanBotDirective(201, 'farm_spot');
+    assert.strictEqual(context.state.clanBotControlDrafts[201].directive, 'farm_spot');
+
+    const draftMarkup = context.clanBotControlMarkup(context.state.clanDetail.members[1]);
+    assert(draftMarkup.includes('<option value="farm_spot" selected>Farm spot</option>'));
+    assert(draftMarkup.includes('data-clan-bot-assigned-spot="201"'));
+    assert(draftMarkup.includes('data-clan-bot-spot-filter="201"'));
+    assert(draftMarkup.includes('<option value="" selected>Choose spot…</option>'));
+    assert(draftMarkup.includes('<optgroup label="Near level">'));
+    assert(draftMarkup.includes('<optgroup label="All hunting spots">'));
+    assert(draftMarkup.includes('Lv 26–32 · Execution Grounds (Dion)'));
+    assert(!draftMarkup.includes('<script>Lizardmen</script>'), 'spot names must be escaped against XSS');
+    assert(draftMarkup.includes('&lt;script&gt;Lizardmen&lt;/script&gt;'));
+
+    // Simulated background poll update keeps draft state active when member still reports directive: 'auto'.
+    context.state.clanDetail.members[1] = { ...context.state.clanDetail.members[1], activity: 'resting' };
+    const afterPollDraftMarkup = context.clanBotControlMarkup(context.state.clanDetail.members[1]);
+    assert(afterPollDraftMarkup.includes('data-clan-bot-assigned-spot="201"'), 'draft must survive background poll');
+
+    // Cancelling farm_spot draft back to 'auto' clears draft without POST.
+    await context.updateClanBotDirective(201, 'auto');
+    assert.strictEqual(context.state.clanBotControlDrafts[201], undefined);
+    assert(!context.clanBotControlMarkup(context.state.clanDetail.members[1]).includes('data-clan-bot-assigned-spot="201"'));
+
+    // Re-enter farm_spot draft, filter spots while preserving unknown/selected, then pick spot -> single POST { directive: 'farm_spot', assignedSpotId }.
+    await context.updateClanBotDirective(201, 'farm_spot');
+    const filteredOptions = context.clanBotSpotOptionsMarkup(context.state.clanDetail.members[1], {
+        filter: 'goddard',
+        assignedSpotId: null
+    });
+    assert(!filteredOptions.includes('Execution Grounds'));
+    assert(filteredOptions.includes('Lv 72–76 · Hot Springs (Goddard)'));
+
+    context.fetch = async (url, reqOptions) => {
+        assert.strictEqual(url, '/observer/api/clan/7/bots/201/settings');
+        assert.deepStrictEqual(JSON.parse(reqOptions.body), { directive: 'farm_spot', assignedSpotId: 'spot:near:1' });
+        return {
+            ok: true,
+            status: 200,
+            async json() {
+                return {
+                    ok: true,
+                    clanId: 7,
+                    characterId: 201,
+                    directive: 'farm_spot',
+                    assignedSpotId: 'spot:near:1',
+                    assignedSpotName: 'Execution Grounds',
+                    standbyTown: null
+                };
+            }
+        };
+    };
+    await context.updateClanBotAssignedSpot(201, 'spot:near:1');
+    assert.strictEqual(context.state.clanBotControlDrafts[201], undefined, 'draft must clear once spot is saved');
+    assert.strictEqual(context.state.clanDetail.members[1].directive, 'farm_spot');
+    assert.strictEqual(context.state.clanDetail.members[1].assignedSpotId, 'spot:near:1');
+    assert.strictEqual(context.state.clanDetail.members[1].assignedSpotName, 'Execution Grounds');
+
+    // When assignableSpots catalog has not loaded yet, assignedSpotName still renders immediately.
+    const savedSpotsCatalog = context.state.assignableSpots;
+    context.state.assignableSpots = null;
+    const preCatalogFarmMarkup = context.clanBotControlMarkup(context.state.clanDetail.members[1]);
+    assert(preCatalogFarmMarkup.includes('<option value="spot:near:1" selected>Execution Grounds</option>'));
+    context.state.assignableSpots = savedSpotsCatalog;
+
+    // Switching to standby_town hides spot selector, shows town selector, and saves standbyTown.
+    context.fetch = async (url, reqOptions) => {
+        assert.strictEqual(url, '/observer/api/clan/7/bots/201/settings');
+        assert.deepStrictEqual(JSON.parse(reqOptions.body), { directive: 'standby_town' });
+        return {
+            ok: true,
+            status: 200,
+            async json() {
+                return {
+                    ok: true,
+                    clanId: 7,
+                    characterId: 201,
+                    directive: 'standby_town',
+                    assignedSpotId: 'spot:near:1',
+                    assignedSpotName: 'Execution Grounds',
+                    standbyTown: null
+                };
+            }
+        };
+    };
+    await context.updateClanBotDirective(201, 'standby_town');
+    const standbyMarkup = context.clanBotControlMarkup(context.state.clanDetail.members[1]);
+    assert(!standbyMarkup.includes('data-clan-bot-assigned-spot="201"'));
+    assert(standbyMarkup.includes('data-clan-bot-standby-town="201"'));
+    assert(standbyMarkup.includes('<option value="" selected>Auto (Clan Hall / Nearest)</option>'));
+    assert(standbyMarkup.includes('<option value="Giran">Giran</option>'));
+
+    context.fetch = async (url, reqOptions) => {
+        assert.strictEqual(url, '/observer/api/clan/7/bots/201/settings');
+        assert.deepStrictEqual(JSON.parse(reqOptions.body), { directive: 'standby_town', standbyTown: 'Giran' });
+        return {
+            ok: true,
+            status: 200,
+            async json() {
+                return {
+                    ok: true,
+                    clanId: 7,
+                    characterId: 201,
+                    directive: 'standby_town',
+                    assignedSpotId: 'spot:near:1',
+                    assignedSpotName: 'Execution Grounds',
+                    standbyTown: 'Giran'
+                };
+            }
+        };
+    };
+    await context.updateClanBotStandbyTown(201, 'Giran');
+    assert.strictEqual(context.state.clanDetail.members[1].standbyTown, 'Giran');
+    assert(context.clanBotControlMarkup(context.state.clanDetail.members[1]).includes('<option value="Giran" selected>Giran</option>'));
 }
 
 runApiTests()

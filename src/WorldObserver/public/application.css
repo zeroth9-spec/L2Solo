@@ -155,7 +155,8 @@ button { cursor: pointer; }
 .has-app-shell .clan-order-item-results, .has-app-shell .clan-order-policy > div { background: var(--surface-strong); }
 .has-app-shell .clan-order-policy button.is-active { color: var(--bg); }
 .has-app-shell .clan-order-submit button { color: var(--bg); }
-.has-app-shell .clan-bot-class-select, .has-app-shell .clan-bot-select, .has-app-shell .clan-bot-level-input, .has-app-shell .clan-bot-control-clear { background: var(--surface-strong); color: var(--text); border-color: var(--line); }
+.has-app-shell .clan-bot-class-select, .has-app-shell .clan-bot-select, .has-app-shell .clan-bot-level-input, .has-app-shell .clan-bot-spot-filter, .has-app-shell .clan-bot-control-clear { background: var(--surface-strong); color: var(--text); border-color: var(--line); }
+.has-app-shell .clan-bot-spot-select.is-draft { border-color: var(--gold); }
 .has-app-shell .clan-bot-control-clear { color: var(--muted); }
 .has-app-shell .clan-bot-toggle-field { background: var(--surface-strong); border-color: var(--line-soft); color: var(--muted); }
 .has-app-shell .clan-bot-toggle-field.is-checked { border-color: var(--gold); color: var(--text); background: var(--accent-bg); }

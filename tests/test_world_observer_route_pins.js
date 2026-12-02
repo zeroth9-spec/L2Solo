@@ -124,6 +124,19 @@ async function expectFile(url, contentType, includes) {
     const clans = await call('GET', '/observer/api/clans');
     assert.strictEqual(clans.status, 200);
     assert.deepStrictEqual([json(clans).total, typeof json(clans).totals], [0, 'object']);
+    await expectExact('POST', '/observer/api/clans/assignable-spots', methodNotAllowed('GET'));
+    const assignableSpots = await call('GET', '/observer/api/clans/assignable-spots');
+    assert.strictEqual(assignableSpots.status, 200);
+    assert.strictEqual(assignableSpots.headers['Cache-Control'], 'no-cache');
+    assert.strictEqual(assignableSpots.headers['Content-Type'], 'application/json; charset=utf-8');
+    assert.strictEqual(Buffer.byteLength(assignableSpots.body), assignableSpots.headers['Content-Length']);
+    assert(assignableSpots.headers.ETag, 'assignable-spots must expose an ETag');
+    assert.deepStrictEqual(json(assignableSpots), { spots: [] });
+    const assignableSpotsCached = await call('GET', '/observer/api/clans/assignable-spots', {
+        headers: { 'if-none-match': assignableSpots.headers.ETag }
+    });
+    assert.strictEqual(assignableSpotsCached.status, 304);
+    assert.strictEqual(assignableSpotsCached.body, undefined);
     await expectExact('POST', '/observer/api/clan-order-items', methodNotAllowed('GET'));
     await expectExact('GET', '/observer/api/clan-order-items?q=sword&limit=2', jsonReply(200, { query: 'sword', items: [] }));
 
@@ -188,6 +201,22 @@ async function expectFile(url, contentType, includes) {
     });
     await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_spoil_first' }), {
         body: '{"spoilFirst":1}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_directive' }), {
+        body: '{"directive":"teleport"}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_assigned_spot' }), {
+        body: '{"assignedSpotId":123}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_assigned_spot' }), {
+        body: '{"assignedSpotId":""}',
+        headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', botSettings, jsonReply(400, { ok: false, code: 'invalid_standby_town' }), {
+        body: '{"standbyTown":"Atlantis"}',
         headers: { 'content-type': 'application/json' }
     });
 

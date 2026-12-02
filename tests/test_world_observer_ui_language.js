@@ -17,10 +17,19 @@ assert.strictEqual(UiLanguage.label('botControl', 'invalid_combat_stance'), 'Cho
 assert.strictEqual(UiLanguage.label('botControl', 'invalid_buff_mode'), 'Choose a valid buff mode');
 assert.strictEqual(UiLanguage.label('botControl', 'invalid_support_only'), 'Support-only setting must be on or off');
 assert.strictEqual(UiLanguage.label('botControl', 'invalid_spoil_first'), 'Spoil-first setting must be on or off');
+assert.strictEqual(UiLanguage.label('botControl', 'invalid_directive'), 'Choose a valid directive');
+assert.strictEqual(UiLanguage.label('botControl', 'invalid_assigned_spot'), 'Choose a valid hunting spot');
+assert.strictEqual(UiLanguage.label('botControl', 'raid_spot_not_allowed'), 'Raid boss locations cannot be assigned as a farming spot');
+assert.strictEqual(UiLanguage.label('botControl', 'assigned_spot_required'), 'Choose a hunting spot to activate Farm spot');
+assert.strictEqual(UiLanguage.label('botControl', 'invalid_standby_town'), 'Choose a valid standby town or Auto');
 assert.strictEqual(UiLanguage.label('combatStance', 'balanced'), 'Balanced');
 assert.strictEqual(UiLanguage.label('combatStance', 'ranged'), 'Ranged');
 assert.strictEqual(UiLanguage.label('buffMode', 'auto'), 'Auto');
 assert.strictEqual(UiLanguage.label('buffMode', 'minimal'), 'Minimal');
+assert.strictEqual(UiLanguage.label('directive', 'auto'), 'Auto');
+assert.strictEqual(UiLanguage.label('directive', 'farm_spot'), 'Farm spot');
+assert.strictEqual(UiLanguage.label('directive', 'earn_adena'), 'Earn Adena');
+assert.strictEqual(UiLanguage.label('directive', 'standby_town'), 'Standby in town');
 assert.strictEqual(UiLanguage.label('reason', 'future_runtime_code'), 'Future runtime code',
     'unknown runtime codes must still be readable');
 assert.strictEqual(UiLanguage.humanize('partyWait'), 'Party wait');

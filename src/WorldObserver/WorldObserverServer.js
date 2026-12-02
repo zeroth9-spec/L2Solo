@@ -82,6 +82,12 @@ const snapshotCache = {
     builds: 0,
     hits: 0
 };
+const assignableSpotsCache = {
+    source: null,
+    json: null,
+    etag: null,
+    revision: 0
+};
 
 const WORLD_BOUNDS = {
     minX: -131072,
@@ -910,6 +916,17 @@ function normalizePositiveIntOrNull(raw) {
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function resolveAssignedSpotName(assignedSpotId) {
+    if (!assignedSpotId) return null;
+    try {
+        const spot = invoke('GameServer/Bot/Population/SpotProfiles').findById(assignedSpotId);
+        if (!spot || spot.raidBoss === true) return null;
+        return String(spot.name || spot.id);
+    } catch (_) {
+        return null;
+    }
+}
+
 function extractClanBotControl(hotEntry, stats) {
     const persistedControl = stats?.clanControl;
     const coldSessionControl = hotEntry?.session?.coldLifeState?.stats?.clanControl;
@@ -926,7 +943,10 @@ function extractClanBotControl(hotEntry, stats) {
         combatStance: summary.combatStance,
         buffMode: summary.buffMode,
         supportOnly: summary.supportOnly === true,
-        spoilFirst: summary.spoilFirst === true
+        spoilFirst: summary.spoilFirst === true,
+        directive: summary.directive,
+        assignedSpotId: summary.assignedSpotId,
+        standbyTown: summary.standbyTown
     };
 }
 
@@ -940,7 +960,7 @@ function clanBotClassPlanView(currentClassId, classPlan = null) {
 }
 
 function clanBotControlView(currentClassId, currentLevel = 1, control = {}) {
-    const options = ClanBotControlService.getControlOptions(currentClassId, currentLevel);
+    const options = ClanBotControlService.getControlOptions(currentClassId, currentLevel, control);
     const summary = ClanBotControlPolicy.normalizeControlSummary(control);
     return {
         classPlan: normalizePositiveIntOrNull(summary.classPlan),
@@ -952,7 +972,11 @@ function clanBotControlView(currentClassId, currentLevel = 1, control = {}) {
         combatStance: summary.combatStance,
         buffMode: summary.buffMode,
         supportOnly: summary.supportOnly === true,
-        spoilFirst: summary.spoilFirst === true
+        spoilFirst: summary.spoilFirst === true,
+        directive: summary.directive,
+        assignedSpotId: summary.assignedSpotId,
+        assignedSpotName: resolveAssignedSpotName(summary.assignedSpotId),
+        standbyTown: summary.standbyTown
     };
 }
 
@@ -1184,7 +1208,9 @@ async function clanDetail(clanId) {
         ...(overview.playerManaged ? {
             botControlOptions: {
                 combatStances: [...ClanBotControlService.COMBAT_STANCES],
-                buffModes: [...ClanBotControlService.BUFF_MODES]
+                buffModes: [...ClanBotControlService.BUFF_MODES],
+                directives: [...ClanBotControlService.DIRECTIVES],
+                standbyTowns: ClanBotControlService.listStandbyTowns()
             }
         } : {}),
         crestGenerationEnabled: ClanCrestGeneration.enabled(),
@@ -2738,6 +2764,33 @@ function sendSnapshotJson(request, response, json) {
     response.end(json);
 }
 
+function sendAssignableSpotsJson(request, response) {
+    const profiles = invoke('GameServer/Bot/Population/SpotProfiles').ensure();
+    if (assignableSpotsCache.source !== profiles || !assignableSpotsCache.json) {
+        const spots = ClanBotControlService.listAssignableSpots();
+        const json = JSON.stringify({ spots });
+        assignableSpotsCache.source = profiles;
+        assignableSpotsCache.json = json;
+        assignableSpotsCache.revision += 1;
+        assignableSpotsCache.etag = `W/"assignable-spots-${assignableSpotsCache.revision}-${Buffer.byteLength(json)}"`;
+    }
+    const headers = {
+        'Cache-Control': 'no-cache',
+        ETag: assignableSpotsCache.etag
+    };
+    if (String(request.headers['if-none-match'] || '') === assignableSpotsCache.etag) {
+        response.writeHead(304, headers);
+        response.end();
+        return;
+    }
+    response.writeHead(200, {
+        ...headers,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(assignableSpotsCache.json)
+    });
+    response.end(assignableSpotsCache.json);
+}
+
 function readJsonBody(request, maxBytes = 16384) {
     return new Promise((resolve, reject) => {
         const chunks = [];
@@ -3074,6 +3127,20 @@ function serveChangesAndClanReads(request, response, url) {
         return true;
     }
 
+    if (url.pathname === '/observer/api/clans/assignable-spots') {
+        if (request.method !== 'GET') {
+            response.writeHead(405, { Allow: 'GET' });
+            response.end();
+            return true;
+        }
+        try {
+            sendAssignableSpotsJson(request, response);
+        } catch (err) {
+            sendJson(response, { error: err.message }, 500);
+        }
+        return true;
+    }
+
     if (url.pathname === '/observer/api/clan-order-items') {
         if (request.method !== 'GET') {
             response.writeHead(405, { Allow: 'GET' });
@@ -3190,7 +3257,12 @@ function clanBotControlMutationStatus(result) {
         'invalid_combat_stance',
         'invalid_buff_mode',
         'invalid_support_only',
-        'invalid_spoil_first'
+        'invalid_spoil_first',
+        'invalid_directive',
+        'invalid_assigned_spot',
+        'raid_spot_not_allowed',
+        'assigned_spot_required',
+        'invalid_standby_town'
     ].includes(code)) return 400;
     return 400;
 }
@@ -3229,6 +3301,19 @@ async function updatePlayerManagedClanBotSettings(clanId, botId, payload) {
             const validation = ClanBotControlPolicy.validateBooleanFlag(value, 'invalid_spoil_first');
             if (!validation.ok) return { ok: false, code: validation.code };
             patch.spoilFirst = validation.value;
+        } else if (key === 'directive') {
+            const validation = ClanBotControlPolicy.validateDirective(value);
+            if (!validation.ok) return { ok: false, code: validation.code };
+            patch.directive = validation.value;
+        } else if (key === 'assignedSpotId') {
+            if (value !== null && (typeof value !== 'string' || !value.trim())) {
+                return { ok: false, code: 'invalid_assigned_spot' };
+            }
+            patch.assignedSpotId = value === null ? null : value.trim();
+        } else if (key === 'standbyTown') {
+            const validation = ClanBotControlPolicy.validateStandbyTown(value);
+            if (!validation.ok) return { ok: false, code: validation.code };
+            patch.standbyTown = validation.value;
         }
     }
 
@@ -3281,6 +3366,10 @@ async function updatePlayerManagedClanBotSettings(clanId, botId, payload) {
         buffMode: controlView.buffMode,
         supportOnly: controlView.supportOnly,
         spoilFirst: controlView.spoilFirst,
+        directive: controlView.directive,
+        assignedSpotId: controlView.assignedSpotId,
+        assignedSpotName: controlView.assignedSpotName,
+        standbyTown: controlView.standbyTown,
         equipmentPlanCleared: result.equipmentPlanCleared,
         simulationRevision: result.simulationRevision,
         hotSynced: result.hotSynced
