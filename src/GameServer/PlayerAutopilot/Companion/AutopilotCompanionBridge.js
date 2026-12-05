@@ -86,6 +86,10 @@ function activityFor(session, state) {
 }
 
 function enterGroup(run, session, state) {
+    // A player's group takes the alt out of a bot party (Join bot parties):
+    // one lifecycle owner per roster, so the hot party must let it go before
+    // BotAI starts driving it for the player.
+    if (session.hotBackgroundPartyId) invoke('GameServer/PlayerAutopilot/Party').leave(run);
     dropSoloState(run);
     run.groupMode = state;
     // BotAI is self-scheduling-free: the run timer is the only tick source.
