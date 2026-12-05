@@ -407,7 +407,14 @@ function hasHigherPriorityDuty(subject, actorOverride = null, timestamp = Date.n
             || Boolean(session.hotBackgroundPartyId)
             || Boolean(session.clanHallVisit)
             || Boolean(session.supplyErrandPhase)
-            || Boolean(session.tradeMeetingPresence)) {
+            || Boolean(session.tradeMeetingPresence)
+            // A castle siege outranks a personal directive: an enlisted assault party
+            // (BotSiege.syncParties), a registered player-led siege (PlayerSiege) and a
+            // live siege supply order all own the body while they run.
+            || Boolean(session.botSiegeParty)
+            || Boolean(session.botSiegeCastleId)
+            || Boolean(session.playerSiegeCastle)
+            || Boolean(session.siegeSupply)) {
             return true;
         }
     }
@@ -417,6 +424,7 @@ function hasHigherPriorityDuty(subject, actorOverride = null, timestamp = Date.n
     if (hasActiveClanEquipmentPlan(stats?.equipmentPlan)) return true;
     if (stats?.clanAllianceQuest || stats?.tradeMeeting || stats?.supplyErrand || stats?.clanHallVisit) return true;
     if (stats?.raidSupplyPreparation?.id && Number(stats.raidSupplyPreparation.expiresAt || 0) > timestamp) return true;
+    if (stats?.siegeSupplyPreparation?.id && Number(stats.siegeSupplyPreparation.expiresAt || 0) > timestamp) return true;
     return false;
 }
 

@@ -140,6 +140,7 @@ function seedDatabase(ids) {
 function makeMockBotActor({ id, clanId, level = 40, loc, karma = 0 }) {
     let seated = false;
     let casts = false;
+    let animated = false;
     let towards = false;
     const moves = [];
     const position = { ...loc };
@@ -186,7 +187,11 @@ function makeMockBotActor({ id, clanId, level = 40, loc, karma = 0 }) {
             fetchTowards: () => towards,
             setTowards: (val) => { towards = Boolean(val); },
             fetchSeated: () => seated,
-            setSeated: (val) => { seated = Boolean(val); }
+            setSeated: (val) => { seated = Boolean(val); },
+            // The posture owner (Actor/Generics/Posture) locks the body for 2.5 s
+            // after a sit or stand and reads the animation flag on every sit.
+            fetchAnimated: () => animated,
+            setAnimated: (val) => { animated = Boolean(val); }
         },
         __moves: moves,
         __position: position
@@ -679,6 +684,39 @@ async function main() {
             };
             assert.strictEqual(ClanBotControlPolicy.effectiveAssignedSpot(clanPlanState, spots), null,
                 'active clan equipmentPlan must override personal farm_spot directive');
+
+            // Castle siege outranks a personal directive in both shapes the siege code uses:
+            // the hot session flags (BotSiege/PlayerSiege) and the cold supply order.
+            const siegeHotSession = {
+                ...hotSession,
+                botSiegeParty: [ids.botHot],
+                botSiegeCastleId: 1
+            };
+            assert.strictEqual(ClanBotControlPolicy.isStandbyTownDirective(siegeHotSession, hotActor), false,
+                'an enlisted siege party must override personal standby_town directive');
+            const siegeSpotSession = {
+                ...hotSession,
+                playerSiegeCastle: 1
+            };
+            assert.strictEqual(ClanBotControlPolicy.effectiveAssignedSpot(siegeSpotSession, spots, hotActor), null,
+                'a registered player-led siege must override personal farm_spot directive');
+            const supplyOrderSession = { ...hotSession, siegeSupply: { id: 'siege_supply_1', expiresAt: Date.now() + 60000 } };
+            assert.strictEqual(ClanBotControlPolicy.effectiveAssignedSpot(supplyOrderSession, spots, hotActor), null,
+                'a live siege supply order must override personal farm_spot directive');
+            const siegeSupplyState = {
+                ...coldFarmState,
+                stats: {
+                    ...coldFarmState.stats,
+                    clanControl: { directive: 'earn_adena' },
+                    siegeSupplyPreparation: { id: 'siege_supply_2', expiresAt: Date.now() + 60000 }
+                }
+            };
+            assert.strictEqual(ClanBotControlPolicy.effectiveAssignedSpot(siegeSupplyState, spots), null,
+                'a cold siege supply preparation must override personal directives');
+            assert.strictEqual(ClanBotControlPolicy.isStandbyTownDirective({
+                ...siegeSupplyState,
+                stats: { ...siegeSupplyState.stats, clanControl: { directive: 'standby_town', standbyTown: 'Giran' } }
+            }), false, 'a cold siege supply preparation must override personal standby_town directive');
 
             // Hot standby_town flow: field -> BotTownTravel -> town resting -> RestingState holds -> 'auto' wakes
             hotActor.setLocXYZ(primarySpot.center);
