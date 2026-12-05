@@ -62,6 +62,9 @@ function findTarget(run) {
 }
 
 function tick(run) {
+    // A grouped alt is driven by the native BotAI; a companion waits for a party.
+    const companion = require('./Companion/AutopilotCompanionBridge').tick(run);
+    if (companion.handled) return;
     const session = run.session, actor = session.actor;
     if (actor.isDead() || actor.fetchHp() <= 0)
         return run.goal.kind === 'progression' ? Progression.tick(run) : 'Character died';

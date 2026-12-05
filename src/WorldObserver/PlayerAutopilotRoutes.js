@@ -7,7 +7,7 @@ function routes(request, response, url, { readJsonBody, sendJson, loopbackReques
     const op = url.pathname.slice(base.length + 1);
     const method = op === 'status' ? 'GET' : 'POST';
     async function respond() {
-        if (!['status', 'start', 'stop'].includes(op)) error(404, 'Unknown command.');
+        if (!['status', 'start', 'stop', 'profile'].includes(op)) error(404, 'Unknown command.');
         if (!loopbackRequest(request)) error(403, 'Open autopilot on the computer running the game server.');
         if (request.method !== method) { response.setHeader('Allow', method); error(405, 'Method not allowed.'); }
         const Autopilot = require('../GameServer/PlayerAutopilot/Runtime');
@@ -15,9 +15,18 @@ function routes(request, response, url, { readJsonBody, sendJson, loopbackReques
             if (request.headers['content-type']?.split(';')[0] !== 'application/json') error(415, 'Expected JSON.');
             const input = await readJsonBody(request, 2048);
             const id = input?.characterId;
-            const account = await Autopilot.characterAccount(id);
-            if (op === 'start') await Autopilot.start(account, id, input.goal);
-            else await Autopilot.stop(account, id);
+            if (op === 'profile') {
+                const Persona = require('../GameServer/PlayerAutopilot/Companion/AutopilotAltPersonaService');
+                // { characterId, profile: {...} } or a flat { characterId, ...patch }.
+                const patch = input?.profile !== undefined
+                    ? input.profile
+                    : Object.fromEntries(Object.entries(input || {}).filter(([key]) => key !== 'characterId'));
+                await Persona.saveProfile(id, patch);
+            } else {
+                const account = await Autopilot.characterAccount(id);
+                if (op === 'start') await Autopilot.start(account, id, input.goal);
+                else await Autopilot.stop(account, id);
+            }
         }
         return Autopilot.overview();
     }

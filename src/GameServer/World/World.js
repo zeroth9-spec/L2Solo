@@ -353,7 +353,9 @@ const World = {
 
     insertUser(session) {
         const runtime = currentUserLocationIndex(this.user) ?? createUserLocationIndex(this.user);
-        const exists = this.user.sessions.find((ob) => session.fetchAccountId() === ob.fetchAccountId());
+        // Two alts of one account may share the world: neither replaces the other.
+        const exists = this.user.sessions.find((ob) => session.fetchAccountId() === ob.fetchAccountId()
+            && !(session.playerAutopilot && ob.playerAutopilot));
         if (exists && exists !== session) {
             // Save the replaced character's status now, while it is still the
             // account's session: its own close runs after the replacement and

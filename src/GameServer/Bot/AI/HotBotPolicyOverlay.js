@@ -178,7 +178,9 @@ function clearForPartyDetach(session) {
 
 function combatPolicy(session) {
     const overlay = get(session);
-    const base = clanCombatPolicy(session);
+    // An autopilot alt carries its own profile policy instead of a clan setting.
+    const base = session?.playerAutopilot && session.autopilotCombatPolicy
+        ? session.autopilotCombatPolicy : clanCombatPolicy(session);
     return {
         skillPriorities: { ...(overlay?.skillPriorities || {}) },
         party: session?.partyCompanion === true || !!session?.hotBackgroundPartyId,

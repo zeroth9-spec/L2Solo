@@ -36,7 +36,8 @@ class BotSession {
         const recipients = visibleUsers.filter((user) => (
             user.socket &&
             typeof user.socket.write === 'function' &&
-            user.accountId !== this.accountId &&
+            // Two alts of one account are distinct actors on the same map.
+            user !== this &&
             !String(user.accountId).startsWith('bot_')
         ));
         const HotActorLodPolicy = invoke('GameServer/Bot/AI/HotActorLodPolicy');

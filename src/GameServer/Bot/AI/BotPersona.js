@@ -290,8 +290,12 @@ const BotPersona = {
     size() { return cache.size; },
 
     forget(characterId) {
-        // Main's boot cache also supplies population shares and table rows.
-        return !isMainThread && cache.delete(Number(characterId || 0));
+        // Main's boot cache also supplies population shares, which are
+        // corrected here so a replaced persona is not served stale.
+        const id = Number(characterId || 0);
+        const known = cache.get(id);
+        if (known) typeCounts[known.archetype] = Math.max(0, (typeCounts[known.archetype] || 1) - 1);
+        return cache.delete(id);
     },
 
     load(characterId) {

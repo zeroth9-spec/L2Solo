@@ -8,11 +8,20 @@ const Status = require('../Actor/CharacterStatus');
 const Inventory = require('../Inventory/InventoryMutationQueue');
 const Templates = require('../Item/ItemTemplateIndex');
 const Hunt = require('./Hunt');
+const Companion = require('./Companion/AutopilotCompanionBridge');
+const Persona = require('./Companion/AutopilotAltPersonaService');
 
+// Keyed by character: one account may run several of its own alts, while a
+// character can only be on autopilot once.
 const runs = new Map();
 const entering = new Map();
 let shuttingDown = false;
 const key = account => String(account).toLowerCase();
+
+function runsForAccount(account) {
+    const name = key(account);
+    return [...runs.values()].filter(run => key(run.account) === name);
+}
 
 function fail(message, statusCode = 400) {
     throw Object.assign(new Error(message), { statusCode });
@@ -44,14 +53,18 @@ async function characterAccount(id) {
 async function overview() {
     const rows = await characters();
     const online = accountsInGame();
-    return { freeProgression: true, botLoot: true, maxLevel: Cap.effectiveLevelCap(), characters: rows.map(row => {
+    const profiles = await Companion.profiles().catch(() => new Map());
+    const active = [...runs.values()];
+    return { freeProgression: true, botLoot: true, maxLevel: Cap.effectiveLevelCap(),
+        archetypes: Persona.archetypes(), characters: rows.map(row => {
         const account = key(row.username);
-        const run = runs.get(account);
-        const current = run?.id === row.id ? run : null;
+        const current = runs.get(row.id) || null;
         return { id: row.id, name: row.name, level: current?.session?.actor?.fetchLevel() ?? row.level,
-            accountOnline: online.has(account), otherActive: !!run && !current,
+            accountOnline: online.has(account),
+            otherActive: active.some(run => run !== current && key(run.account) === account),
             goal: current?.goal || (row.goal ? JSON.parse(row.goal) : null),
             active: !!current, activity: current?.activity || row.result || 'Offline',
+            profile: profiles.get(row.id) || null,
             ...(current?.goal.permissions?.changeEquipment ? { equipmentTarget: current.session?.decisionStats?.equipmentPlan?.target?.name } : {}),
             collected: current?.collected ?? row.collected ?? 0 };
     }) };
@@ -59,6 +72,14 @@ async function overview() {
 
 function parseGoal(input) {
     const { kind, amount, itemId } = input || {};
+    // A companion does not farm: it holds its place, answers tells and waits
+    // for a party invite, a clan command party or a siege.
+    if (kind === 'companion') {
+        if (input?.lootPolicy !== undefined && input.lootPolicy !== 'keep') {
+            fail('A companion keeps the party loot rules.');
+        }
+        return { kind: 'companion', warehouse: false, lootPolicy: 'keep' };
+    }
     const defaultPolicy = kind === 'progression' && input.warehouse === undefined ? 'bot' : undefined;
     const { lootPolicy = defaultPolicy } = input || {};
     const warehouse = lootPolicy === undefined ? input?.warehouse : lootPolicy === 'warehouse';
@@ -132,6 +153,8 @@ async function activate(run) {
     };
     session.setActor({ ...character, ...utils.crushOb(info) });
     session.initialSpawnCoord = Hunt.loc(session.actor);
+    await Companion.attach(run, character);
+    if (run.reason) return;
     await invoke('GameServer/Henna/HennaService').restore(session);
     if (run.reason) return;
     World.insertUser(session);
@@ -141,7 +164,7 @@ async function activate(run) {
     if (run.reason) return;
     await save(run, 'Interrupted by server restart');
     if (run.reason) return;
-    run.activity = 'Looking for a monster';
+    run.activity = run.goal.kind === 'companion' ? 'Ready for party invite' : 'Looking for a monster';
     run.timer = setInterval(async () => {
         if (run.ticking || run.reason) return;
         run.ticking = true;
@@ -161,12 +184,13 @@ async function start(account, id, input) {
     if (shuttingDown) fail('The game server is shutting down.', 503);
     if (!Number.isSafeInteger(id) || id <= 0) fail('Character not found.', 404);
     const goal = parseGoal(input);
-    if (accountsInGame().has(key(account)) || runs.has(key(account))) fail('The account already has an active session.', 409);
+    if (accountsInGame().has(key(account))) fail('The account is in game.', 409);
+    if (runs.has(id)) fail('This character is already on autopilot.', 409);
     const run = { account, id, goal, activity: 'Starting', collected: 0, avoid: new Map(), nextSearch: 0,
         controller: new AbortController() };
     if (goal.lootPolicy === 'unload' || goal.lootPolicy === 'bot') run.cargo = new Map();
     // Reserve before the first async read. Login and stop can now cancel even a half-loaded actor.
-    runs.set(key(account), run);
+    runs.set(id, run);
     run.ready = activate(run);
     try { await run.ready; }
     catch (error) { await close(run, 'Could not start'); throw error; }
@@ -193,6 +217,8 @@ function close(run, reason) {
 
 async function retire(run) {
     await run.ready.catch(() => {});
+    // The alt leaves its party, clan party and BotAI before its actor goes.
+    Companion.release(run);
     // A cancelled cast refunds its own payment against the original actor before handoff.
     await Promise.all([run.buffPurchase, run.marketTrade, run.session?.autopilotClanJoin]);
     const session = run.session, actor = session?.actor;
@@ -221,13 +247,13 @@ async function retire(run) {
         await Database.updateCharacterLocation(run.id, run.location);
         await save(run, run.reason);
     }
-    runs.delete(key(run.account));
+    runs.delete(run.id);
 }
 
 async function stop(account, id) {
     if (!Number.isSafeInteger(id) || id <= 0) fail('Character not found.', 404);
-    const run = runs.get(key(account));
-    if (run?.id === id) return close(run, 'Stopped');
+    const run = runs.get(id);
+    if (run && key(run.account) === key(account)) return close(run, 'Stopped');
     if (key(await characterAccount(id)) !== key(account)) fail('Character not found.', 404);
 }
 
@@ -245,8 +271,8 @@ function onAuthenticated(account, login) {
     }
     if (login?.socket?.once && !login.socket.destroyed) login.socket.once('close', awaitGameSocket);
     else awaitGameSocket();
-    const run = runs.get(name);
-    return run ? close(run, 'Player signed in') : null;
+    const pending = runsForAccount(account);
+    return pending.length ? Promise.all(pending.map(run => close(run, 'Player signed in'))) : null;
 }
 function enterGame(ticket, enter) {
     const name = key(ticket.username);
@@ -258,11 +284,11 @@ function enterGame(ticket, enter) {
         entering.delete(name);
         return enter(admission?.account ?? ticket.username);
     };
-    const run = runs.get(name);
-    if (!run) return finish();
+    const pending = runsForAccount(name);
+    if (!pending.length) return finish();
     // Normal clients passed password verification on the login socket.
     if (!admission) fail('Sign in through the login server first.', 403);
-    return close(run, 'Player signed in').then(finish);
+    return Promise.all(pending.map(run => close(run, 'Player signed in'))).then(finish);
 }
 async function shutdown() {
     shuttingDown = true;

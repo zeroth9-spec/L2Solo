@@ -110,11 +110,14 @@ const BotManager = {
 
     findSessionByName(name) {
         const lookup = String(name || '').toLowerCase();
-        return this.sessions.find((session) => session.actor && session.actor.fetchName().toLowerCase() === lookup);
+        return this.sessions.find((session) => session.actor && session.actor.fetchName().toLowerCase() === lookup)
+            // An autopilot alt is a bot companion too, but not a BotManager one.
+            || require('../PlayerAutopilot/Companion/AutopilotCompanionBridge').sessionByName(lookup);
     },
 
     findSessionById(id) {
-        return this.sessions.find((session) => session.actor && session.actor.fetchId() === id);
+        return this.sessions.find((session) => session.actor && session.actor.fetchId() === id)
+            || require('../PlayerAutopilot/Companion/AutopilotCompanionBridge').sessionById(id);
     },
 
     getBotStatus(sessionOrName) {

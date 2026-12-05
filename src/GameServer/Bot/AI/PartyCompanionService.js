@@ -177,7 +177,9 @@ function setDistribution(leaderSession, distribution) {
 
 function botSessions() {
     const BotManager = invoke('GameServer/Bot/BotManager');
-    return BotManager.sessions || [];
+    // Autopilot alts are player sessions, but they are party companions too.
+    const Companion = require('../../PlayerAutopilot/Companion/AutopilotCompanionBridge');
+    return [...(BotManager.sessions || []), ...Companion.companionSessions()];
 }
 
 // A companion with karma does not follow the player into a town (peace zone):

@@ -538,7 +538,14 @@ async function main() {
         gremlin.setHp(1);
         const started = await begin(item);
         assert.equal(started.status, 200, JSON.stringify(started.data));
-        assert.equal((await begin(level, 3)).status, 409);
+        // A second character of the same account may run its own autopilot now.
+        // A companion waits for a party, so it cannot disturb this hunt.
+        const alongside = await begin({ kind: 'companion' }, 3);
+        assert.equal(alongside.status, 200, JSON.stringify(alongside.data));
+        assert.deepEqual(alongside.data.characters.filter(row => row.active).map(row => row.id), [1, 3]);
+        assert.equal(World.user.sessions.length, 2);
+        assert.equal((await api('stop', { characterId: 3 })).status, 200);
+        assert.equal(World.user.sessions.length, 1);
         await until(async () => !(await character()).active, 'the real hunt did not stop after collecting the drop');
         const done = await character();
         assert.equal(done.activity, 'Goal reached');
