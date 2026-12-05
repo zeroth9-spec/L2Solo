@@ -55,42 +55,61 @@
         return Math.round(levels.reduce((sum, level) => sum + level, 0) / levels.length);
     }
 
+    // One option label for a card, a form and the individual bot controls:
+    // `Lv 36–44 · Field of Whispers (Dion)`.
     function spotOptionLabel(spot) {
         const minLevel = Math.max(1, Number(spot?.minLevel || spot?.avgLevel || 1));
         const maxLevel = Math.max(minLevel, Number(spot?.maxLevel || minLevel));
-        const level = minLevel === maxLevel ? `Lv ${minLevel}` : `Lv ${minLevel}-${maxLevel}`;
+        const levelLabel = minLevel === maxLevel ? `Lv ${minLevel}` : `Lv ${minLevel}–${maxLevel}`;
         const name = String(spot?.name || spot?.id || 'Hunting spot').trim();
         const region = String(spot?.region || '').trim();
-        const area = String(spot?.areaName || '').trim();
-        return [level, name, region && region !== name ? region : '',
-            area && area !== region && area !== name ? area : ''].filter(Boolean).join(' · ');
+        const areaName = String(spot?.areaName || '').trim();
+        const location = region || areaName;
+        const suffix = location && !name.toLowerCase().includes(location.toLowerCase()) ? ` (${location})` : '';
+        return `${levelLabel} · ${name}${suffix}`;
     }
 
-    function spotName(state, spotId) {
+    // The catalogue wins; a spot the catalogue does not list (or a catalogue that
+    // has not loaded yet) shows the name the server sent with the squad, so the
+    // select never falls back to a raw id like `-13_20`.
+    function catalogSpotName(state, spotId) {
+        const id = spotId ? String(spotId) : '';
+        if (!id) return null;
+        const spot = (state.spots || []).find((entry) => String(entry.id) === id);
+        return spot ? String(spot.name || spot.id) : null;
+    }
+
+    function spotName(state, spotId, fallbackName = null) {
         const id = spotId ? String(spotId) : '';
         if (!id) return '';
-        const spot = (state.spots || []).find((entry) => String(entry.id) === id);
-        return spot ? String(spot.name || spot.id) : id;
+        const catalogName = catalogSpotName(state, id);
+        if (catalogName) return catalogName;
+        const fallback = fallbackName === null || fallbackName === undefined ? '' : String(fallbackName).trim();
+        return fallback || id;
     }
 
     // The select of one squad card or of the form: near the squad's level first,
     // then the whole catalogue. A spot the catalogue no longer lists stays as
     // the selected value instead of silently resetting the assignment.
-    function spotOptions(state, { filter = '', selectedId = null, averageLevel = 1, placeholder = 'Choose spot…' } = {}) {
+    function spotOptions(state, { filter = '', selectedId = null, selectedName = null,
+        averageLevel = 1, placeholder = 'Choose spot…' } = {}) {
         const selected = selectedId ? String(selectedId) : '';
         const spots = Array.isArray(state.spots) ? state.spots : null;
+        const selectedLabel = () => spotName(state, selected, selectedName);
         if (!spots) {
             const note = state.spotsLoading ? 'Loading hunting spots…'
                 : state.spotsError ? 'Hunting spots unavailable' : placeholder;
             if (!selected) return `<option value="" selected>${text(note)}</option>`;
-            return `<option value="${text(selected)}" selected>${text(spotName(state, selected), selected)}</option>`;
+            const loadingOption = state.spotsLoading && !state.spotsError
+                ? '<option value="" disabled>Loading hunting spots…</option>' : '';
+            return `<option value="${text(selected)}" selected>${text(selectedLabel(), selected)}</option>${loadingOption}`;
         }
         const query = String(filter || '').trim().toLowerCase();
         const matches = spots.filter((spot) => !query || `${spot.name || ''} ${spot.region || ''} ${spot.areaName || ''} ${spot.id || ''}`
             .toLowerCase().includes(query));
         const selectedSpot = selected ? spots.find((spot) => String(spot.id) === selected) : null;
         const placeholderOption = selected
-            ? (selectedSpot ? '' : `<option value="${text(selected)}" selected>${text(spotName(state, selected), selected)}</option>`)
+            ? (selectedSpot ? '' : `<option value="${text(selected)}" selected>${text(selectedLabel(), selected)}</option>`)
             : `<option value="" selected>${text(placeholder)}</option>`;
         const level = Math.max(1, Number(averageLevel) || 1);
         const near = matches.filter((spot) => Number(spot.maxLevel || spot.avgLevel || 1) >= level - 8
@@ -160,11 +179,11 @@
                     <input type="search" class="clan-aux-filter" data-clan-aux-card-filter="${id}" value="${text(filter, '')}" placeholder="Filter spots" aria-label="Filter hunting spots"${busy ? ' disabled' : ''}>
                 </label>
                 <select class="clan-aux-select" data-clan-aux-card-spot="${id}" aria-label="Squad hunting spot"${busy ? ' disabled' : ''}>
-                    ${spotOptions(state, { filter, selectedId: spotId, averageLevel })}
+                    ${spotOptions(state, { filter, selectedId: spotId, selectedName: squad.spotName, averageLevel })}
                 </select>
                 ${spotId ? '' : '<p class="clan-aux-hint is-warn">Choose a spot to activate Farm spot. Nothing is saved until you do.</p>'}
             </div>`
-            : spotId ? `<p class="clan-aux-hint">Last ground: ${text(spotName(state, spotId))}</p>` : '';
+            : spotId ? `<p class="clan-aux-hint">Last ground: ${text(spotName(state, spotId, squad.spotName))}</p>` : '';
         const members = (squad.members || []).map((member) => renderSquadMember(squad, member, context, roster)).join('');
         const toggle = `<button type="button" class="clan-aux-button" data-clan-aux-toggle="${id}"${busy ? ' disabled' : ''}>${squad.status === 'paused' ? 'Resume' : 'Pause'}</button>`;
         return `<article class="clan-aux-card" data-clan-aux-squad="${id}">
@@ -243,7 +262,7 @@
                 </label>
                 <label class="clan-aux-field">Ground
                     <select class="clan-aux-select" data-clan-aux-form-spot aria-label="Squad hunting spot">
-                        ${spotOptions(state, { filter: form.spotFilter, selectedId: form.spotId, averageLevel })}
+                        ${spotOptions(state, { filter: form.spotFilter, selectedId: form.spotId, selectedName: form.spotName, averageLevel })}
                     </select>
                 </label>
             </div>` : '';
@@ -339,6 +358,47 @@
 
         const base = () => `/observer/api/clan/${state.clanId}/squads`;
 
+        // A re-render swaps the markup of a host, so the element the player is in
+        // is remembered by its data attribute and focused again afterwards: the
+        // catalogue arriving must not throw the caret out of a filter or the form.
+        const FOCUS_ATTRIBUTES = ['data-clan-aux-form-name', 'data-clan-aux-form-directive',
+            'data-clan-aux-form-spot', 'data-clan-aux-form-filter', 'data-clan-aux-card-directive',
+            'data-clan-aux-card-spot', 'data-clan-aux-card-filter', 'data-clan-aux-form-member'];
+
+        function focusSnapshot(entry) {
+            const host = entry?.host;
+            const active = root?.document?.activeElement || null;
+            if (!active || !host || typeof host.contains !== 'function' || !host.contains(active)) return null;
+            for (const attribute of FOCUS_ATTRIBUTES) {
+                const value = typeof active.getAttribute === 'function' ? active.getAttribute(attribute) : null;
+                if (value === null || value === undefined) continue;
+                return {
+                    host,
+                    attribute,
+                    value: String(value),
+                    selectionStart: Number.isInteger(active.selectionStart) ? active.selectionStart : null,
+                    selectionEnd: Number.isInteger(active.selectionEnd) ? active.selectionEnd : null
+                };
+            }
+            return null;
+        }
+
+        function restoreFocus(snapshot) {
+            if (!snapshot || typeof snapshot.host?.querySelector !== 'function') return;
+            let target = null;
+            try {
+                target = snapshot.host.querySelector(`[${snapshot.attribute}="${snapshot.value}"]`)
+                    || snapshot.host.querySelector(`[${snapshot.attribute}]`);
+            } catch (_) { target = null; }
+            if (!target || typeof target.focus !== 'function') return;
+            try {
+                target.focus();
+                if (snapshot.selectionStart !== null && typeof target.setSelectionRange === 'function') {
+                    target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd ?? snapshot.selectionStart);
+                }
+            } catch (_) { /* the node went away with its host */ }
+        }
+
         function renderAll() {
             // A manager tab re-render replaces its host: the entry that pointed at
             // the detached node goes, so a long session does not accumulate them.
@@ -347,7 +407,9 @@
             }
             for (const entry of hosts) {
                 if (!entry.host) continue;
+                const focus = focusSnapshot(entry);
                 entry.host.innerHTML = renderSection(state, entry.context, entry.id);
+                restoreFocus(focus);
             }
         }
 
@@ -396,15 +458,19 @@
         }
 
         // The catalogue comes from app.js when it already holds one; a standalone
-        // host (or a failed shared read) falls back to the endpoint itself.
+        // host, an in-flight read (app.js answers null) or a failed shared read
+        // falls back to the endpoint itself.
         async function ensureSpots(context) {
             if (Array.isArray(state.spots) || state.spotsLoading) return state.spots;
             state.spotsLoading = true;
             state.spotsError = null;
             renderAll();
             try {
-                let spots = typeof context?.loadSpots === 'function' ? await context.loadSpots() : null;
-                if (!Array.isArray(spots)) {
+                let spots = null;
+                if (typeof context?.loadSpots === 'function') {
+                    try { spots = await context.loadSpots(); } catch (_) { spots = null; }
+                }
+                if (!Array.isArray(spots) || !spots.length) {
                     const response = await request('/observer/api/clans/assignable-spots', { headers: { Accept: 'application/json' } });
                     const data = await readResponse(response, 'Could not load hunting spots');
                     spots = Array.isArray(data?.spots) ? data.spots : [];
@@ -417,6 +483,26 @@
                 renderAll();
             }
             return state.spots;
+        }
+
+        // A squad that already holds a ground needs the catalogue without any
+        // click of the player: the card is rendered right after the list, so the
+        // select shows readable options from the first paint on.
+        function spotsNeeded() {
+            if ((state.squads || []).some((squad) => String(squad.directive) === 'farm_spot')) return true;
+            return Boolean(state.form) && String(state.form.directive) === 'farm_spot';
+        }
+
+        function liveContext() {
+            const entry = hosts.find((candidate) => candidate.host?.isConnected !== false) || hosts[0] || null;
+            return entry?.context || null;
+        }
+
+        function maybeEnsureSpots() {
+            // A failed read stays failed until the player asks again (a form or a
+            // directive click): the 4 s poll must not retry it on every mount.
+            if (Array.isArray(state.spots) || state.spotsLoading || state.spotsError || !spotsNeeded()) return;
+            ensureSpots(liveContext());
         }
 
         function reset() {
@@ -453,6 +539,7 @@
                 name: squad?.name || '',
                 directive: squad?.directive || 'auto',
                 spotId: squad?.spotId || null,
+                spotName: squad?.spotName || null,
                 memberIds: squad ? [...(squad.memberIds || [])] : [],
                 spotFilter: '',
                 message: null,
@@ -680,7 +767,10 @@
             if (!form) return;
             form.directive = value;
             form.message = null;
-            if (value !== 'farm_spot') form.spotId = null;
+            if (value !== 'farm_spot') {
+                form.spotId = null;
+                form.spotName = null;
+            }
             renderAll();
             if (value === 'farm_spot') ensureSpots(entry?.context);
         }
@@ -689,6 +779,9 @@
             const form = state.form;
             if (!form) return;
             form.spotId = value || null;
+            // A ground picked from the catalogue reads by its own name; the label
+            // of the squad's old ground must not stick to it.
+            form.spotName = catalogSpotName(state, form.spotId);
             form.message = null;
             syncFormControls();
         }
@@ -702,6 +795,7 @@
             const select = entry?.host?.querySelector?.('[data-clan-aux-form-spot]');
             if (select) {
                 select.innerHTML = spotOptions(state, { filter: value, selectedId: form.spotId,
+                    selectedName: form.spotName,
                     averageLevel: squadAverageLevel(form.memberIds, entry.context) });
             }
             syncFormControls();
@@ -715,6 +809,7 @@
             const draft = state.spotDrafts[squadId];
             select.innerHTML = spotOptions(state, { filter: value,
                 selectedId: draft ? draft.spotId : squad.spotId,
+                selectedName: draft ? null : squad.spotName,
                 averageLevel: squadAverageLevel(squad.memberIds, entry.context) });
         }
 
@@ -846,6 +941,9 @@
                 await loadSquads();
             }
             renderAll();
+            // A squad that already farms a ground paints readable options as soon
+            // as the list is in: the catalogue load is no longer tied to a click.
+            maybeEnsureSpots();
         }
 
         return {
@@ -855,6 +953,7 @@
             isEditing,
             loadSquads,
             ensureSpots,
+            maybeEnsureSpots,
             render: renderAll,
             openForm,
             closeForm,
@@ -867,7 +966,8 @@
         };
     }
 
-    const api = { create, renderSection, renderSquadCard, renderForm, statusBadge, spotOptions, validateForm, squadOwnership };
+    const api = { create, renderSection, renderSquadCard, renderForm, statusBadge, spotOptions,
+        spotOptionLabel, spotName, validateForm, squadOwnership };
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (root) root.WorldObserverClanAuxiliaries = api;
 }(typeof window !== 'undefined' ? window : globalThis));

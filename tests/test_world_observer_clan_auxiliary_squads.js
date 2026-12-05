@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { Readable } = require('stream');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -24,6 +25,8 @@ const Database = invoke('Database');
 const BotLifeState = invoke('GameServer/Bot/Population/BotLifeState');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const ClanService = invoke('GameServer/Clan/ClanService');
+const ClanBotControlService = invoke('GameServer/Clan/ClanBotControlService');
+const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const Observer = invoke('WorldObserver/WorldObserverServer');
 const UiLanguage = require('../src/WorldObserver/public/uiLanguage');
 const Format = require('../src/WorldObserver/public/format');
@@ -32,6 +35,15 @@ assert(UiLanguage && Format && Auxiliaries, 'the UI modules load in Node');
 
 const ids = { clan: 99601, leader: 250001, a: 250002, b: 250003, c: 250004, d: 250005, e: 250006, f: 250007,
     autoClan: 99602, autoLeader: 250010, autoBot: 250011 };
+
+// The observer tests boot no live world, so SpotService has no indexed spots to
+// derive the catalogue from: these two grounds stand in for the datapack ones.
+const testGrounds = [
+    { id: 'test_ground_a', name: 'Ruins of Agony', center: null, minLevel: 30, maxLevel: 38, avgLevel: 34,
+        area: { name: 'Ruins of Agony' } },
+    { id: 'test_ground_b', name: 'Death Pass', center: null, minLevel: 40, maxLevel: 48, avgLevel: 44,
+        area: { name: 'Death Pass' } }
+];
 
 function removeDatabaseFiles() {
     [isolated.world, `${isolated.world}-wal`, `${isolated.world}-shm`].forEach((file) => fs.rmSync(file, { force: true }));
@@ -170,6 +182,25 @@ async function apiChecks() {
     const second = await callJson('POST', base, { name: 'Beta', memberIds: [ids.c, ids.d] });
     assert.strictEqual(second.status, 200, `second create failed: ${second.body}`);
     const betaId = Number(jsonBody(second).squad.squadId);
+
+    // The list names the ground of a squad from the same catalogue the
+    // individual bot controls read (assignedSpotName), so the card can read it
+    // before the client has loaded the spots catalogue itself.
+    const catalog = ClanBotControlService.listAssignableSpots();
+    assert(Array.isArray(catalog) && catalog.length > 0, 'the assignable spot catalogue must be available');
+    const groundSpot = catalog[0];
+    const grounded = await callJson('PATCH', item(betaId), {
+        expectedRevision: Number(jsonBody(second).squad.revision),
+        patch: { directive: 'farm_spot', spotId: groundSpot.id }
+    });
+    assert.strictEqual(grounded.status, 200, `ground patch failed: ${grounded.body}`);
+    assert.strictEqual(jsonBody(grounded).squad.spotId, groundSpot.id);
+    const groundedList = jsonBody(await callRoute('GET', base));
+    const groundedSquad = groundedList.squads.find((squad) => squad.squadId === betaId);
+    assert.strictEqual(groundedSquad.spotId, groundSpot.id);
+    assert.strictEqual(groundedSquad.spotName, groundSpot.name, 'a squad must name its ground');
+    assert.strictEqual(groundedList.squads.find((squad) => squad.squadId === alphaId).spotName, null,
+        'a squad without a ground must not invent a spot name');
 
     // A patch needs the revision it was prepared from; a stale one is a conflict.
     let revision = Number(createdBody.squad.revision);
@@ -464,6 +495,170 @@ async function uiChecks() {
     assert.match(options, /<option value="spot_a" selected>/);
 }
 
+// --- Stage 4 fix: the Ground select reads names, never raw spot ids ----------
+
+const appSource = fs.readFileSync(path.join(rootDir, 'src', 'WorldObserver', 'public', 'app.js'), 'utf8');
+
+// The exact function app.js hands to the module as `loadSpots`, sliced out of
+// the page source the same way the bot-control test reads it.
+function appFunctionSource(name) {
+    const declaration = new RegExp(`^(?:async )?function ${name}\\(`, 'm').exec(appSource);
+    assert(declaration, `app.js must declare ${name}`);
+    const start = declaration.index;
+    const next = /^(?:async )?function /m.exec(appSource.slice(start + declaration[0].length));
+    const end = next ? start + declaration[0].length + next.index : appSource.length;
+    return appSource.slice(start, end);
+}
+
+// The catalogue state of app.js, without the rest of the page: the helper needs
+// `state`, the modal element, the auxiliary module and fetch only.
+function appSpotsContext(fetchImpl) {
+    const context = vm.createContext({
+        state: { assignableSpots: null, assignableSpotsLoading: false, assignableSpotsError: null,
+            assignableSpotsPromise: null },
+        els: { clansModal: null },
+        clanAuxiliaries: { isEditing: () => false },
+        renderClanDetail() {},
+        fetch: fetchImpl,
+        console
+    });
+    vm.runInContext(appFunctionSource('loadAssignableSpots'), context);
+    return context;
+}
+
+// A squad that already farms a ground the client catalogue does not list (its
+// name comes from the route, its id is the raw one the bug rendered).
+function farmSquad() {
+    return { squadId: 5, clanId: 501, name: 'Delta', status: 'enabled', directive: 'farm_spot',
+        spotId: '-13_20', spotName: 'Swamp of Screams', memberIds: [5], leaderId: 5, partyId: null,
+        revision: 1, running: false, partyStatus: null,
+        members: [{ characterId: 5, name: 'AuxE', level: 36, classId: 7 }] };
+}
+
+function farmContext(loadSpots) {
+    return {
+        clanId: 501,
+        clan: { id: 501, playerManaged: true, averageLevel: 40 },
+        playerManaged: true,
+        members: uiMembers,
+        loadSpots
+    };
+}
+
+const spotsReads = (fixture) => fixture.requests
+    .filter((request) => request.url === '/observer/api/clans/assignable-spots').length;
+
+async function spotCatalogUiChecks() {
+    // The option label is the one the individual bot controls print.
+    assert.strictEqual(Auxiliaries.spotOptionLabel(uiSpots[0]), 'Lv 36–44 · Field of Whispers (Dion)');
+    assert.strictEqual(Auxiliaries.spotName({ spots: null }, '-13_20', 'Swamp of Screams'), 'Swamp of Screams');
+    assert.strictEqual(Auxiliaries.spotName({ spots: uiSpots }, 'spot_a'), 'Field of Whispers');
+
+    // A catalogue still in flight: the card keeps the name the route sent and
+    // never paints the raw id of the spot.
+    const fixture = uiFixture();
+    fixture.squads().push(farmSquad());
+    let releaseSpots = null;
+    const pendingSpots = new Promise((resolve) => { releaseSpots = resolve; });
+    const controller = Auxiliaries.create({ fetch: fixture.fetchImpl });
+    const host = fakeHost();
+    await controller.mount(host, farmContext(() => pendingSpots));
+    assert.match(host.innerHTML, /<option value="-13_20" selected>Swamp of Screams<\/option>/);
+    assert(!host.innerHTML.includes('>-13_20<'), 'the raw spot id must never be the visible option label');
+    assert.match(host.innerHTML, /Loading hunting spots…/);
+
+    // The catalogue resolves: the mounted card re-renders at once with the
+    // formatted labels and the whole catalogue grouped near the squad's level.
+    releaseSpots(uiSpots);
+    await flush();
+    assert.strictEqual(controller.state.spots.length, 2, 'the mounted card must re-read the catalogue');
+    assert.strictEqual(spotsReads(fixture), 0, 'a catalogue from app.js must not be fetched twice');
+    assert.match(host.innerHTML, /<option value="-13_20" selected>Swamp of Screams<\/option>/);
+    assert.match(host.innerHTML, /<option value="spot_a">Lv 36–44 · Field of Whispers \(Dion\)<\/option>/);
+    assert.match(host.innerHTML, /<option value="spot_b">Lv 50–58 · Cruma Marshlands<\/option>/);
+    assert.match(host.innerHTML, /<optgroup label="Near level 36">/);
+    assert.match(host.innerHTML, /<optgroup label="All hunting spots">/);
+    assert(!host.innerHTML.includes('<option value="-13_20" selected>-13_20</option>'));
+
+    // The real app.js helper always resolves to the spots array, and a second
+    // caller joins the read in flight instead of receiving null.
+    let spotReads = 0;
+    const appContext = appSpotsContext(async (url) => {
+        spotReads += 1;
+        assert.strictEqual(url, '/observer/api/clans/assignable-spots');
+        await new Promise((resolve) => setImmediate(resolve));
+        return { ok: true, status: 200, json: async () => ({ spots: uiSpots }) };
+    });
+    const [firstRead, secondRead] = await Promise.all([
+        appContext.loadAssignableSpots(), appContext.loadAssignableSpots()]);
+    assert.strictEqual(spotReads, 1, 'a caller must join the catalogue read in flight');
+    assert.deepStrictEqual(firstRead, uiSpots);
+    assert.strictEqual(secondRead, firstRead);
+
+    const contractFixture = uiFixture();
+    contractFixture.squads().push(farmSquad());
+    const contractController = Auxiliaries.create({ fetch: contractFixture.fetchImpl });
+    const contractHost = fakeHost();
+    await contractController.mount(contractHost, farmContext(appContext.loadAssignableSpots));
+    await flush();
+    assert.match(contractHost.innerHTML, /<option value="spot_a">Lv 36–44 · Field of Whispers \(Dion\)<\/option>/);
+    assert.match(contractHost.innerHTML, /<optgroup label="Near level 36">/);
+    assert.match(contractHost.innerHTML, /<optgroup label="All hunting spots">/);
+    assert(!contractHost.innerHTML.includes('>-13_20<'));
+    assert.strictEqual(spotsReads(contractFixture), 0,
+        'the spots from app.js must not be re-fetched by the module');
+
+    // A loadSpots that answers null (the in-flight contract of an older app.js)
+    // or an empty catalogue falls back to the endpoint itself.
+    for (const loadSpots of [async () => null, async () => []]) {
+        const fallbackFixture = uiFixture();
+        fallbackFixture.squads().push(farmSquad());
+        const fallbackController = Auxiliaries.create({ fetch: fallbackFixture.fetchImpl });
+        const fallbackHost = fakeHost();
+        await fallbackController.mount(fallbackHost, farmContext(loadSpots));
+        await flush();
+        assert.strictEqual(spotsReads(fallbackFixture), 1,
+            'an unusable catalogue must be re-read from the endpoint');
+        assert.strictEqual(fallbackController.state.spots.length, 2);
+        assert.match(fallbackHost.innerHTML, /<option value="spot_a">Lv 36–44 · Field of Whispers \(Dion\)<\/option>/);
+        assert(!fallbackHost.innerHTML.includes('>-13_20<'));
+    }
+
+    // The re-render that follows the catalogue keeps the caret in the filter of
+    // the card the player is typing in.
+    const focusFixture = uiFixture();
+    focusFixture.squads().push(farmSquad());
+    const focusController = Auxiliaries.create({ fetch: focusFixture.fetchImpl });
+    const filterInput = { getAttribute: (name) => (name === 'data-clan-aux-card-filter' ? '5' : null),
+        selectionStart: 3, selectionEnd: 3, focus() { this.focused = true; },
+        setSelectionRange(start, end) { this.selection = [start, end]; } };
+    let restoredInput = null;
+    const focusHost = {
+        ...fakeHost(),
+        contains: (node) => node === filterInput,
+        querySelector: (selector) => {
+            if (!/data-clan-aux-card-filter/.test(selector)) return null;
+            if (!restoredInput) {
+                restoredInput = { focused: false, selection: null,
+                    focus() { this.focused = true; },
+                    setSelectionRange(start, end) { this.selection = [start, end]; } };
+            }
+            return restoredInput;
+        }
+    };
+    const previousDocument = globalThis.document;
+    globalThis.document = { activeElement: filterInput };
+    try {
+        await focusController.mount(focusHost, farmContext(async () => uiSpots));
+        await flush();
+        focusController.render();
+    } finally {
+        globalThis.document = previousDocument;
+    }
+    assert.strictEqual(restoredInput?.focused, true, 'the catalogue render must restore the focused filter');
+    assert.deepStrictEqual(restoredInput.selection, [3, 3]);
+}
+
 async function main() {
     seedDatabase();
     Database.init();
@@ -472,11 +667,17 @@ async function main() {
     const synced = await Database.syncPlayerManagedClan(ids.clan);
     assert.strictEqual(synced.ok, true, `sync failed: ${JSON.stringify(synced)}`);
     assert.strictEqual(synced.mode, 'player_managed');
+    // A ground is only assignable when the catalogue lists it, and the catalogue
+    // is built from the live world this test does not boot.
+    const originalProfiles = SpotProfiles.cache;
+    SpotProfiles.cache = testGrounds;
     try {
         await apiChecks();
         await uiChecks();
+        await spotCatalogUiChecks();
         console.log('Observer clan auxiliary squads checks passed');
     } finally {
+        SpotProfiles.cache = originalProfiles;
         await Database.close();
         fs.rmSync(isolated.directory, { recursive: true, force: true });
     }

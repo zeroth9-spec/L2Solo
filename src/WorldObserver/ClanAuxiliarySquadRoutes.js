@@ -55,6 +55,18 @@ function limits() {
     };
 }
 
+// The ground of a squad as the player reads it, resolved the same way the
+// individual bot controls resolve assignedSpotName (Stage 3): the catalogue
+// name, never the raw id the client would otherwise show until it loads spots.
+function resolveSpotName(spotId) {
+    if (!spotId) return null;
+    try {
+        const spot = invoke('GameServer/Bot/Population/SpotProfiles').findById(spotId);
+        if (spot && spot.raidBoss !== true) return String(spot.name || spot.id);
+    } catch (_) { /* the client falls back to the id */ }
+    return null;
+}
+
 // The clan leader is the preset owner: the client names the clan, the server
 // resolves whose .partysave/.partyload is meant.
 function leaderOf(clanId) {
@@ -110,7 +122,7 @@ function clanAuxiliarySquadRoutes(request, response, url, helpers) {
                     }
                     sendJson(response, {
                         clanId: result.clanId,
-                        squads: result.squads,
+                        squads: result.squads.map((squad) => ({ ...squad, spotName: resolveSpotName(squad.spotId) })),
                         directives: [...Policy.DIRECTIVES],
                         limits: limits()
                     }, 200);

@@ -111,6 +111,7 @@ const state = {
     assignableSpots: null,
     assignableSpotsLoading: false,
     assignableSpotsError: null,
+    assignableSpotsPromise: null,
     knowledgeNpcFocus: null,
     knowledgeNpcLoading: false,
     knowledgeNpcRequest: 0,
@@ -1750,41 +1751,48 @@ function parseClanBotLevelLockInput(member, rawValue) {
     return { ok: true, value: parsed };
 }
 
+// Every caller (the bot controls, the auxiliary squads) gets the same promise
+// and always an array of spots, never null: a request that is already in flight
+// is joined instead of answered with null.
 async function loadAssignableSpots({ force = false } = {}) {
     if (!force && Array.isArray(state.assignableSpots)) {
         return state.assignableSpots;
     }
-    if (state.assignableSpotsLoading) {
-        return null;
+    if (!force && state.assignableSpotsPromise) {
+        return state.assignableSpotsPromise;
     }
     state.assignableSpotsLoading = true;
     state.assignableSpotsError = null;
-    try {
-        const response = await fetch('/observer/api/clans/assignable-spots');
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-        }
-        const data = await response.json();
-        if (!Array.isArray(data?.spots)) {
-            throw new Error('Invalid assignable spots catalog');
-        }
-        state.assignableSpots = data.spots;
-        return state.assignableSpots;
-    } catch (error) {
-        state.assignableSpotsError = error.message || 'Could not load hunting spots';
-        return null;
-    } finally {
-        state.assignableSpotsLoading = false;
-        if (state.clanOpen && state.clanDetail?.clan?.playerManaged) {
-            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within, .clan-auxiliaries:focus-within');
-            const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
-            if (state.clanOrderDraft || editing || savingBotControl || clanAuxiliaries.isEditing()) {
-                state.clanDetailDeferredRender = true;
-            } else {
-                renderClanDetail();
+    state.assignableSpotsPromise = (async () => {
+        try {
+            const response = await fetch('/observer/api/clans/assignable-spots');
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const data = await response.json();
+            if (!Array.isArray(data?.spots)) {
+                throw new Error('Invalid assignable spots catalog');
+            }
+            state.assignableSpots = data.spots;
+            return state.assignableSpots;
+        } catch (error) {
+            state.assignableSpotsError = error.message || 'Could not load hunting spots';
+            return null;
+        } finally {
+            state.assignableSpotsLoading = false;
+            state.assignableSpotsPromise = null;
+            if (state.clanOpen && state.clanDetail?.clan?.playerManaged) {
+                const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within, .clan-auxiliaries:focus-within');
+                const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
+                if (state.clanOrderDraft || editing || savingBotControl || clanAuxiliaries.isEditing()) {
+                    state.clanDetailDeferredRender = true;
+                } else {
+                    renderClanDetail();
+                }
             }
         }
-    }
+    })();
+    return state.assignableSpotsPromise;
 }
 
 function formatAssignableSpotOption(spot) {
