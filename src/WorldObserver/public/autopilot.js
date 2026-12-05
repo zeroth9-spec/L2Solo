@@ -9,6 +9,9 @@
     let state, selectedId, editingId, working = false, refreshing = false;
     let farmLoot, progressionLoot;
     let requestId = 0, searchId = 0, searchTimer;
+    // Personality and combat policy live in their own module; the page only
+    // hands it the selected row and takes the refreshed overview back.
+    const profileCard = window.WorldObserverAutopilotProfile?.create({ apply: next => update(next) });
     const selected = () => state?.characters.find(row => row.id === selectedId);
 
     async function api(op, body) {
@@ -20,10 +23,11 @@
         if (!response.ok) throw new Error(result.error || 'Request failed.');
         return result;
     }
+    // Several alts of one account may run at once: another running alt is a
+    // note, never a lock. Only a live client keeps this character out.
     function statusOf(row) {
         if (row.active) return ['active', 'On autopilot'];
         if (row.accountOnline) return ['online', 'Account in game'];
-        if (row.otherActive) return ['busy', 'Account busy'];
         if (row.activity === 'Goal reached') return ['complete', 'Goal reached'];
         if (row.activity === 'Character died') return ['interrupted', 'Run interrupted'];
         if (row.activity && row.activity !== 'Offline') return ['stopped', 'Stopped'];
@@ -33,6 +37,8 @@
         const [status, label] = statusOf(row);
         node.dataset.state = status;
         if (node.textContent !== label) node.textContent = label;
+        const note = row.otherActive && !row.active ? 'Another alt of this account is on autopilot; both may run at once.' : '';
+        if (node.title !== note) node.title = note;
     }
     function makeChoice(row) {
         const label = document.createElement('label');
@@ -72,16 +78,23 @@
         if (!rows.length) el('rosterMessage').textContent = 'Create a character in the game to start farming.';
     }
     function goalFields() {
+        const kind = el('kind').value;
+        const companion = kind === 'companion';
+        // A companion keeps the party loot rules: the other policies are
+        // blocked here, exactly as the server accepts them for this goal.
+        if (companion) el('lootPolicy').value = 'keep';
+        el('lootPolicy').disabled = companion;
         const policy = el('lootPolicy').value;
-        el('unloadHelp').hidden = policy !== 'unload';
-        el('lootHelp').hidden = policy === 'unload';
+        el('unloadHelp').hidden = policy !== 'unload' || companion;
+        el('lootHelp').hidden = policy === 'unload' || companion;
         el('lootHelp').textContent = lootNotes[policy] || '';
-        const item = el('kind').value === 'item';
-        const progression = el('kind').value === 'progression';
+        const item = kind === 'item';
+        const progression = kind === 'progression';
         el('botLootOption').disabled = el('botLootOption').hidden = !progression || !state.botLoot;
         el('quantityHelp').hidden = !item;
-        el('amountField').hidden = progression;
-        el('amount').disabled = progression;
+        el('companionHelp').hidden = !companion;
+        el('amountField').hidden = progression || companion;
+        el('amount').disabled = progression || companion;
         el('progressionHelp').hidden = !progression;
         el('permissions').hidden = !progression;
         el('itemLabel').hidden = !item;
@@ -98,15 +111,23 @@
         el('joinClan').checked = goal?.permissions?.joinClan ?? false;
         el('changeEquipment').checked = goal?.permissions?.changeEquipment ?? true;
         el('marketTrade').checked = goal?.permissions?.marketTrade ?? true;
-        const kind = goal?.kind === 'progression' ? 'progression' : row.level >= state.maxLevel ? 'item' : goal?.kind || 'level';
+        // The companion mode outranks the max-level fallback: a companion does
+        // not farm, so the level rule must not turn it into an item run.
+        const kind = goal?.kind === 'companion' ? 'companion'
+            : goal?.kind === 'progression' ? 'progression'
+                : row.level >= state.maxLevel ? 'item' : goal?.kind || 'level';
         el('kind').value = kind;
         el('amount').value = kind === 'level' ? Math.max(row.level + 1, goal?.amount || 0)
             : goal?.kind === 'item' ? goal.amount : 1;
         el('item').value = goal?.itemId ? goal.itemId + ' · ' + goal.itemName : '';
-        const saved = goal?.lootPolicy ?? (goal?.warehouse ? 'warehouse' : 'keep');
-        farmLoot = goal && goal.kind !== 'progression' ? saved : 'unload';
-        progressionLoot = goal?.kind === 'progression' ? saved : state.botLoot ? 'bot' : 'unload';
-        el('lootPolicy').value = kind === 'progression' ? progressionLoot : farmLoot;
+        // A companion keeps 'keep', so the remembered farming choices stay as
+        // they were and come back when another goal type is chosen again.
+        if (kind !== 'companion') {
+            const saved = goal?.lootPolicy ?? (goal?.warehouse ? 'warehouse' : 'keep');
+            farmLoot = goal && goal.kind !== 'progression' ? saved : 'unload';
+            progressionLoot = goal?.kind === 'progression' ? saved : state.botLoot ? 'bot' : 'unload';
+        }
+        el('lootPolicy').value = kind === 'companion' ? 'keep' : kind === 'progression' ? progressionLoot : farmLoot;
     }
     function showReport(row) {
         const { goal, activity } = row;
@@ -120,6 +141,12 @@
         el('goalLabel').textContent = row.active ? 'Current goal' : 'Last goal';
         const item = goal.kind === 'item';
         el('itemProgress').hidden = !item;
+        // A companion holds its place: the live activity stays in #activity.
+        if (goal.kind === 'companion') {
+            el('goalName').textContent = 'Party companion';
+            el('goalProgress').textContent = 'Waiting for a party invite, .partyload or .siege';
+            return;
+        }
         if (goal.kind === 'progression') {
             el('goalName').textContent = row.equipmentTarget ? 'Working toward ' + row.equipmentTarget : 'Free progression';
             const allowed = goal.permissions || { changeEquipment: true, marketTrade: true };
@@ -152,13 +179,17 @@
         el('characterLevel').textContent = 'Level ' + row.level;
         el('profile').href = '/observer/actors/player/' + row.id;
         showReport(row);
+        // The panel sits outside the settings fieldset: it stays editable for an
+        // offline character and for an alt already running.
+        profileCard?.mount(el('profilePanel'), { characterId: row.id, profile: row.profile, archetypes: state.archetypes });
         el('settings').hidden = row.active;
         el('settings').disabled = row.active || working;
         el('runLoot').hidden = !row.active;
         if (row.active) {
             const goal = row.goal;
             const policy = goal?.lootPolicy ?? (goal?.warehouse ? 'warehouse' : 'keep');
-            el('runLootName').textContent = { bot: 'Use bot loot rules', unload: 'Unload in town when overloaded', warehouse: 'Send to personal warehouse', keep: 'Keep in backpack' }[policy];
+            el('runLootName').textContent = goal?.kind === 'companion' ? 'Party loot rules'
+                : { bot: 'Use bot loot rules', unload: 'Unload in town when overloaded', warehouse: 'Send to personal warehouse', keep: 'Keep in backpack' }[policy];
         } else {
             if (editingId !== row.id) loadGoal(row);
             el('levelOption').disabled = row.level >= state.maxLevel;
@@ -166,9 +197,9 @@
         }
         editingId = row.active ? null : row.id;
         el('availability').textContent = row.accountOnline ? 'Sign out of the game to start autopilot.'
-            : row.otherActive ? 'Another character on this account is on autopilot.' : '';
+            : row.otherActive ? 'Another alt of this account is on autopilot. This character can run at the same time.' : '';
         el('start').hidden = row.active;
-        el('start').disabled = row.accountOnline || row.otherActive || working;
+        el('start').disabled = row.accountOnline || working;
         el('stop').hidden = !row.active;
         el('stop').disabled = working;
     }
@@ -224,8 +255,10 @@
         goalFields();
     };
     el('kind').onchange = () => {
-        el('amount').value = el('kind').value === 'item' ? 1 : selected().level + 1;
-        el('lootPolicy').value = el('kind').value === 'progression' ? progressionLoot : farmLoot;
+        const kind = el('kind').value;
+        el('amount').value = kind === 'item' ? 1 : selected().level + 1;
+        el('lootPolicy').value = kind === 'progression' ? progressionLoot : farmLoot;
+        el('lootPolicy').disabled = false;
         goalFields();
     };
     el('item').oninput = () => {
@@ -243,10 +276,16 @@
     el('farm').onsubmit = event => {
         event.preventDefault();
         const row = selected();
-        if (!row || row.active || row.accountOnline || row.otherActive || working) return;
+        if (!row || row.active || row.accountOnline || working) return;
         const kind = el('kind').value, query = el('item').value.trim();
         const match = /^(\d+)(?:\s*·.*)?$/.exec(query);
         if (kind === 'item' && !query) { el('problem').textContent = 'Enter an item name or ID.'; return; }
+        // A companion only waits for a group: the server accepts this goal with
+        // the party loot rules and nothing else.
+        if (kind === 'companion') {
+            action('start', { characterId: row.id, goal: { kind: 'companion', lootPolicy: 'keep', warehouse: false } });
+            return;
+        }
         const goal = { kind, lootPolicy: el('lootPolicy').value };
         if (kind !== 'progression') goal.amount = Number(el('amount').value);
         else goal.permissions = { joinClan: el('joinClan').checked, changeEquipment: el('changeEquipment').checked,

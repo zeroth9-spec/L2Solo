@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/observer/styles.css">
     <link rel="stylesheet" href="/observer/application.css">
     <link rel="stylesheet" href="/observer/autopilot.css">
+    <link rel="stylesheet" href="/observer/autopilotProfile.css">
 </head>
 <body class="pilot-page">
 <main class="app-content pilot-workspace">
@@ -39,10 +40,11 @@
                 <div class="pilot-config">
                     <section aria-labelledby="goalHeading">
                         <h3 id="goalHeading"><svg aria-hidden="true"><use href="/observer/ui-icons.svg#target"></use></svg>Farming goal</h3>
-                        <label>Goal type<select id="kind"><option value="level" id="levelOption">Reach a level</option><option value="item">Collect an item or resource</option><option value="progression" id="progressionOption" hidden disabled>Free progression</option></select></label>
+                        <label>Goal type<select id="kind"><option value="level" id="levelOption">Reach a level</option><option value="item">Collect an item or resource</option><option value="companion">Party companion</option><option value="progression" id="progressionOption" hidden disabled>Free progression</option></select></label>
                         <label id="itemLabel" hidden>Item or resource<input id="item" list="items" placeholder="Search by name or enter item ID" autocomplete="off"><datalist id="items"></datalist></label>
                         <label id="amountField"><span id="amountLabel">Target level</span><input id="amount" type="number" min="1" step="1" required></label>
                         <p id="quantityHelp" class="pilot-help" hidden>Autopilot stops when this run collects the requested quantity.</p>
+                        <p id="companionHelp" class="pilot-help" hidden>A companion only enters the world and waits for <code>/invite</code>, <code>.partyload</code> or <code>.siege</code>. It keeps the party loot rules, farms nothing on its own and spends no Adena.</p>
                         <p id="progressionHelp" class="pilot-help" hidden>Hunt, rest and recover in town after death. Buff services use the character’s Adena.</p>
                         <fieldset id="permissions" hidden>
                             <legend>Allow this character to</legend>
@@ -64,6 +66,7 @@
                     </section>
                 </div>
             </fieldset>
+            <section id="profilePanel" class="pilot-profile-panel" aria-label="Personality and combat policy" hidden></section>
             <div id="runLoot" class="pilot-run-loot" hidden><svg aria-hidden="true"><use href="/observer/ui-icons.svg#warehouse"></use></svg>
                 <span>Loot handling</span><strong id="runLootName"></strong></div>
             <footer class="pilot-actions">
@@ -76,6 +79,6 @@
     <p id="problem" role="alert"></p>
 </main>
 <script src="/observer/spaRouter.js"></script><script src="/observer/worldState.js"></script>
-<script src="/observer/appShell.js"></script><script src="/observer/autopilot.js"></script>
+<script src="/observer/appShell.js"></script><script src="/observer/autopilotProfile.js"></script><script src="/observer/autopilot.js"></script>
 </body>
 </html>

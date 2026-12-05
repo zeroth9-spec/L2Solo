@@ -20,7 +20,7 @@ body.pilot-page { overflow: auto; }
 .pilot-status::before { content: ''; width: 7px; height: 7px; flex: 0 0 auto; border: 1px solid currentColor; border-radius: 50%; }
 .pilot-status[data-state="active"], .pilot-status[data-state="complete"] { color: var(--green); }
 .pilot-status[data-state="interrupted"] { color: var(--red); }
-.pilot-status[data-state="online"], .pilot-status[data-state="busy"] { color: var(--amber); }
+.pilot-status[data-state="online"] { color: var(--amber); }
 .pilot-status[data-state="active"]::before, .pilot-status[data-state="online"]::before { background: currentColor; }
 #rosterMessage { padding: 4px 8px 10px; color: var(--muted); font-size: 13px; line-height: 1.55; }
 .pilot-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; padding: 24px; border-radius: 12px 12px 0 0; background: linear-gradient(110deg, var(--accent-bg), transparent 70%); }

@@ -23,7 +23,9 @@ function call(method, url, { body, address = '127.0.0.1', headers = {} } = {}) {
         const out = { status: null, headers: null, body: undefined, writes: 0 };
         const timer = setTimeout(() => reject(new Error(`${method} ${url} did not answer`)), 5000);
         const response = {
-            writeHead(status, head) { out.writes++; out.status = status; out.headers = head; },
+            writeHead(status, head) { out.writes++; out.status = status; out.headers = { ...(out.headers || {}), ...head }; },
+            // PlayerAutopilotRoutes announces Allow before it writes the head.
+            setHeader(name, value) { out.headers = { ...(out.headers || {}), [name]: value }; },
             end(data) {
                 clearTimeout(timer);
                 out.body = data;
@@ -270,6 +272,24 @@ async function expectFile(url, contentType, includes) {
     await expectExact('POST', generate, jsonReply(409, { ok: false, code: 'target_not_player_managed' }), crestRequest);
     options.default.ClanSimulation.localCrestGenerationEnabled = crestGenerationEnabled;
 
+    // Autopilot commands: unknown op, loopback gate, JSON body, per-op method and
+    // the profile write path of the Personality & Combat Policy panel.
+    const autopilotProfile = '/observer/api/autopilot/profile';
+    const jsonBody = { headers: { 'content-type': 'application/json' } };
+    await expectExact('POST', '/observer/api/autopilot/unknown', jsonReply(404, { error: 'Unknown command.' }), { body: '{}' });
+    await expectExact('GET', autopilotProfile, { status: 405,
+        headers: { Allow: 'POST', ...JSON_HEADERS }, json: { error: 'Method not allowed.' } });
+    await expectExact('POST', autopilotProfile, jsonReply(403, { error: 'Open autopilot on the computer running the game server.' }), { body: '{}', address: '10.0.0.1' });
+    await expectExact('POST', autopilotProfile, jsonReply(415, { error: 'Expected JSON.' }), { body: '{}' });
+    await expectExact('POST', autopilotProfile, jsonReply(400, { error: JSON_PARSE_ERROR }), { body: '{bad', ...jsonBody });
+    await expectExact('POST', autopilotProfile, jsonReply(404, { error: 'Character not found.' }), { body: '{}', ...jsonBody });
+    const autopilotStatus = await call('GET', '/observer/api/autopilot/status');
+    assert.strictEqual(autopilotStatus.status, 200);
+    assert.deepStrictEqual(autopilotStatus.headers, JSON_HEADERS);
+    assert.deepStrictEqual(json(autopilotStatus).characters, []);
+    // The panel's archetype vocabulary rides on the same overview.
+    assert.strictEqual(json(autopilotStatus).archetypes.length, 11);
+
     // Detail reads.
     await expectExact('POST', '/observer/api/bot/1/relationships', methodNotAllowed('GET'));
     await expectExact('GET', '/observer/api/bot/1/relationships', jsonReply(404, { error: 'Bot not found' }));
@@ -293,6 +313,9 @@ async function expectFile(url, contentType, includes) {
     await expectFile('/observer/format.js', 'application/javascript; charset=utf-8', 'WorldObserverFormat');
     await expectFile('/observer/clanAuxiliaries.js', 'application/javascript; charset=utf-8', 'WorldObserverClanAuxiliaries');
     await expectFile('/observer/clanAuxiliaries.css', 'text/css; charset=utf-8', '.clan-auxiliaries');
+    await expectFile('/observer/autopilot', 'text/html; charset=utf-8', '/observer/autopilotProfile.js');
+    await expectFile('/observer/autopilotProfile.js', 'application/javascript; charset=utf-8', 'WorldObserverAutopilotProfile');
+    await expectFile('/observer/autopilotProfile.css', 'text/css; charset=utf-8', '.pilot-profile-panel');
     await expectExact('GET', '/observer/unknown-section', TEXT_404);
     await expectExact('GET', '/observer/api/unknown-endpoint', TEXT_404);
     await expectExact('GET', '/elsewhere', TEXT_404);

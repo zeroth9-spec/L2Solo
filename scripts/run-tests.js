@@ -1115,6 +1115,7 @@ const tests = [
     'tests/test_world_observer_clans.js',
     'tests/test_world_observer_clan_bot_control.js',
     'tests/test_world_observer_clan_auxiliary_squads.js',
+    'tests/test_world_observer_autopilot_companions.js',
     'tests/test_toggle_skills.js',
     'tests/test_toggle_skill_matrix.js',
     'tests/test_ui_test_window.js',
