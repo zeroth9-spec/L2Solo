@@ -163,7 +163,7 @@ function targetIsDead(target) {
 const SPOIL_FIRST_MAX_ATTEMPTS = 3;
 
 function trySpoil(session, bot, npc, Generics, { spoilFirst = false } = {}) {
-    if (!session || !bot || !npc || !BotRoles.isSpoiler(bot) || targetIsDead(npc)) return false;
+    if (!session || !bot || !npc || (!session.playerAutopilot && !BotRoles.isSpoiler(bot)) || targetIsDead(npc)) return false;
     if (npc.fetchAttackable?.() !== true) return false;
     if (npc.model?.spoil?.spoiled) return false;
 
@@ -206,7 +206,7 @@ function trySpoil(session, bot, npc, Generics, { spoilFirst = false } = {}) {
 }
 
 function trySweep(session, bot, npc, Generics) {
-    if (!session || !bot || !npc || !BotRoles.isSpoiler(bot) || !targetIsDead(npc)) return false;
+    if (!session || !bot || !npc || (!session.playerAutopilot && !BotRoles.isSpoiler(bot)) || !targetIsDead(npc)) return false;
     if (npc.fetchAttackable?.() !== true) return false;
 
     if (!SpoilSweep.isUnswept(npc)) return false;

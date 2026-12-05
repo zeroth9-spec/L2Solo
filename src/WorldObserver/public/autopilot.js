@@ -97,6 +97,7 @@
         el('amount').disabled = progression || companion;
         el('progressionHelp').hidden = !progression;
         el('permissions').hidden = !progression;
+        el('recruitClan').disabled = el('recruitClanField').hidden = !selected().clanLeader;
         el('itemLabel').hidden = !item;
         el('item').required = item;
         el('amountLabel').textContent = item ? 'Quantity to collect' : 'Target level';
@@ -109,6 +110,8 @@
         el('items').replaceChildren();
         const goal = row.goal;
         el('joinClan').checked = goal?.permissions?.joinClan ?? false;
+        el('joinParty').checked = goal?.permissions?.joinParty ?? false;
+        el('recruitClan').checked = goal?.permissions?.recruitClan ?? false;
         el('changeEquipment').checked = goal?.permissions?.changeEquipment ?? true;
         el('marketTrade').checked = goal?.permissions?.marketTrade ?? true;
         // The companion mode outranks the max-level fallback: a companion does
@@ -151,7 +154,8 @@
             el('goalName').textContent = row.equipmentTarget ? 'Working toward ' + row.equipmentTarget : 'Free progression';
             const allowed = goal.permissions || { changeEquipment: true, marketTrade: true };
             el('goalProgress').textContent = [['changeEquipment', 'Equipment upgrades'], ['marketTrade', 'Market trading'],
-                ['joinClan', 'Clan invitations']].filter(([key]) => allowed[key]).map(([, name]) => name).join(' · ') || 'Hunting only';
+                ['joinClan', 'Clan invitations'], ['joinParty', 'Bot parties'], ['recruitClan', 'Clan recruitment']]
+                .filter(([key]) => allowed[key]).map(([, name]) => name).join(' · ') || 'Hunting only';
             return;
         }
         if (item) {
@@ -289,7 +293,8 @@
         const goal = { kind, lootPolicy: el('lootPolicy').value };
         if (kind !== 'progression') goal.amount = Number(el('amount').value);
         else goal.permissions = { joinClan: el('joinClan').checked, changeEquipment: el('changeEquipment').checked,
-            marketTrade: el('marketTrade').checked };
+            marketTrade: el('marketTrade').checked, joinParty: el('joinParty').checked,
+            recruitClan: !!row.clanLeader && el('recruitClan').checked };
         if (kind === 'item' && match) goal.itemId = Number(match[1]);
         action('start', { characterId: row.id, goal }, kind === 'item' && !match ? query : null);
     };
