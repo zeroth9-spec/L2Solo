@@ -220,6 +220,39 @@ async function expectFile(url, contentType, includes) {
         headers: { 'content-type': 'application/json' }
     });
 
+    // Clan auxiliary squads: method gates, the JSON content type on POST/PATCH
+    // (DELETE has no body), body parsing and size limit, and the service's own
+    // guard when the clan is not player-managed.
+    const squads = '/observer/api/clan/1/squads';
+    await expectExact('PATCH', squads, methodNotAllowed('GET, POST'));
+    await expectExact('POST', squads, jsonReply(415, { ok: false, code: 'invalid_content_type' }), { body: '{}' });
+    await expectExact('POST', squads, jsonReply(400, { ok: false, error: JSON_PARSE_ERROR }), {
+        body: '{bad', headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', squads, jsonReply(413, { ok: false, error: 'Request body is too large' }), {
+        body: 'x'.repeat(33000), headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('GET', squads, jsonReply(403, { ok: false, code: 'clan_not_player_managed' }));
+    await expectExact('POST', squads, jsonReply(403, { ok: false, code: 'clan_not_player_managed' }), {
+        body: '{}', headers: { 'content-type': 'application/json' }
+    });
+    const squadsItem = '/observer/api/clan/1/squads/2';
+    await expectExact('POST', squadsItem, methodNotAllowed('PATCH, DELETE'));
+    await expectExact('PATCH', squadsItem, jsonReply(415, { ok: false, code: 'invalid_content_type' }), { body: '{}' });
+    await expectExact('PATCH', squadsItem, jsonReply(400, { ok: false, error: JSON_PARSE_ERROR }), {
+        body: '{bad', headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('DELETE', squadsItem, jsonReply(403, { ok: false, code: 'clan_not_player_managed' }));
+    const importPreset = '/observer/api/clan/1/squads/import-preset';
+    await expectExact('GET', importPreset, methodNotAllowed('POST'));
+    await expectExact('POST', importPreset, jsonReply(415, { ok: false, code: 'invalid_content_type' }), { body: '{}' });
+    await expectExact('POST', importPreset, jsonReply(403, { ok: false, code: 'clan_not_player_managed' }), {
+        body: '{}', headers: { 'content-type': 'application/json' }
+    });
+    await expectExact('POST', '/observer/api/clan/1/squads/export-preset',
+        jsonReply(403, { ok: false, code: 'clan_not_player_managed' }),
+        { body: '{}', headers: { 'content-type': 'application/json' } });
+
     // Clan crest: three methods on one path.
     await expectExact('PUT', '/observer/api/clan/1/crest', methodNotAllowed('GET, POST, DELETE'));
     await expectExact('POST', '/observer/api/clan/1/crest', jsonReply(400, { ok: false, code: 'invalid_crest_pixels' }), { body: '{}' });
@@ -258,6 +291,8 @@ async function expectFile(url, contentType, includes) {
     await expectFile('/observer/world', 'text/html; charset=utf-8', '/observer/appShell.js');
     await expectFile('/observer/', 'text/html; charset=utf-8', '/observer/appShell.js');
     await expectFile('/observer/format.js', 'application/javascript; charset=utf-8', 'WorldObserverFormat');
+    await expectFile('/observer/clanAuxiliaries.js', 'application/javascript; charset=utf-8', 'WorldObserverClanAuxiliaries');
+    await expectFile('/observer/clanAuxiliaries.css', 'text/css; charset=utf-8', '.clan-auxiliaries');
     await expectExact('GET', '/observer/unknown-section', TEXT_404);
     await expectExact('GET', '/observer/api/unknown-endpoint', TEXT_404);
     await expectExact('GET', '/elsewhere', TEXT_404);

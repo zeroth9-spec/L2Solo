@@ -9,6 +9,7 @@ const UiLanguage = window.WorldObserverUiLanguage;
 const Relationships = window.WorldObserverRelationships;
 const ClanWars = window.WorldObserverClanWars;
 const castleSiegesPage = window.WorldObserverCastleSieges.create(document.getElementById('castleSiegesPage'));
+const clanAuxiliaries = window.WorldObserverClanAuxiliaries.create();
 
 let playerPages = null;
 let mapControls = null;
@@ -1528,9 +1529,10 @@ function renderClanManager() {
     const activePrompt = document.activeElement?.id === 'clanCrestPrompt' ? document.activeElement : null;
     const currentGoal = clanGoalSummary(clan.goal, clan);
     content.innerHTML = `<header class="clan-manager-header"><div class="clan-manager-heading"><span class="section-kicker">Clan management</span><h2 id="clanManagerTitle">${clanCrestMarkup(clan, 'large')}${text(clan.name)}</h2><p>Level ${number(clan.level)} · ${number(clan.memberCount)} members · ${number(clan.warehouse?.adena)} Adena in warehouse</p><div class="clan-manager-current-status" aria-label="Current clan goal">${currentGoal.iconUrl ? `<img src="${text(currentGoal.iconUrl)}" alt="">` : uiIcon(clan.goal?.type === 'adena' ? 'coins' : 'target')}<span>${detail.order ? 'Manual' : 'Automatic'} · ${text(currentGoal.title)}</span><b class="clan-goal-status" data-status="${text(clan.goal?.status || 'idle')}">${text(clan.goal ? clanOrderStatusLabel(clan.goal.status) : 'Waiting')}</b></div></div><button class="clan-manager-close" type="button" data-clan-manager-close aria-label="Close clan management" title="Close clan management">${uiIcon('close')}</button></header>
-        <nav class="clan-manager-tabs" aria-label="Clan management sections">${[['goal', 'target', 'Goal'], ['members', 'users', 'Members'], ['warehouse', 'warehouse', 'Warehouse'], ['activity', 'history', 'Activity'], ['appearance', 'shield', 'Appearance']].map(([id, icon, label]) => `<button type="button" data-clan-manager-tab="${id}" aria-current="${tab === id ? 'page' : 'false'}">${uiIcon(icon)}${label}${id === 'members' ? `<span>${number(detail.members.length)}</span>` : ''}</button>`).join('')}</nav>
+        <nav class="clan-manager-tabs" aria-label="Clan management sections">${[['goal', 'target', 'Goal'], ['members', 'users', 'Members'], ['squads', 'robot', 'Squads'], ['warehouse', 'warehouse', 'Warehouse'], ['activity', 'history', 'Activity'], ['appearance', 'shield', 'Appearance']].map(([id, icon, label]) => `<button type="button" data-clan-manager-tab="${id}" aria-current="${tab === id ? 'page' : 'false'}">${uiIcon(icon)}${label}${id === 'members' ? `<span>${number(detail.members.length)}</span>` : ''}</button>`).join('')}</nav>
         <div class="clan-manager-body">${clanManagementMarkup(clan)}
         ${tab === 'members' ? `<section><div class="clan-manager-section-heading"><h3>Clan members</h3><p>Open a profile to inspect equipment and current activity. Goal executors are chosen in the Goal tab.</p></div><div class="clan-member-list" role="list">${detail.members.map(member => clanMemberRowMarkup(member, { playerManaged: Boolean(clan.playerManaged), includeLeaderCrown: false })).join('')}</div></section>` : ''}
+        ${tab === 'squads' ? '<section class="clan-auxiliaries" data-clan-auxiliaries="manager" hidden></section>' : ''}
         ${tab === 'warehouse' ? `<section><div class="clan-manager-section-heading"><h3>Shared warehouse</h3><p>Available stock is used by clan goals. Reserved quantities are held for ongoing work.</p></div><div class="clan-manager-table-wrap"><table><thead><tr><th>Item</th><th>Total</th><th>Reserved</th><th>Available</th></tr></thead><tbody>${(detail.warehouse || []).map(item => `<tr><td>${clanTableItem(item)}</td><td>${number(item.amount)}</td><td>${number(item.reservedAmount)}</td><td>${number(Math.max(0, item.amount - item.reservedAmount))}</td></tr>`).join('') || '<tr><td colspan="4">The warehouse is empty.</td></tr>'}</tbody></table></div>${clanHallMarkup(detail.clanHall)}</section>` : ''}
         ${tab === 'activity' ? `<section class="clan-manager-activity"><div class="clan-manager-section-heading"><h3>Recent activity</h3><p>Goal changes, gathering, crafting and delivery.</p></div>${(detail.events || []).map(event => `<div class="clan-event-row"><strong>${text(uiLabel('event', event.eventType, 'Clan update'))}</strong><span>${text(uiLabel('reason', event.reasonCode, null) || readableToken(event.reasonCode))}</span><time>${text(formatTime(event.occurredAt))}</time></div>`).join('') || '<p>No activity yet.</p>'}</section>` : ''}
         </div><footer class="clan-manager-footer"><span>${state.clanOrderDraft || state.clanCrestDraft ? 'Unsaved edits stay here when you close this window.' : 'Saved goals keep running when you leave Observer.'}</span><button type="button" data-clan-manager-close>Done</button></footer>`;
@@ -1540,6 +1542,15 @@ function renderClanManager() {
     if (prompt) {
         prompt.focus({ preventScroll: true });
         prompt.setSelectionRange(activePrompt.selectionStart, activePrompt.selectionEnd);
+    }
+    const auxiliaryHost = tab === 'squads' ? content.querySelector('[data-clan-auxiliaries="manager"]') : null;
+    if (auxiliaryHost) {
+        clanAuxiliaries.mount(auxiliaryHost, {
+            clanId: clan.id,
+            clan,
+            members: detail.bots || [],
+            loadSpots: loadAssignableSpots
+        });
     }
 }
 
@@ -1630,6 +1641,7 @@ function renderClanDetail() {
         </div>
         ${clanStrategyMarkup(clan.strategy)}
         <section class="clan-warfare" data-clan-wars aria-label="Clan wars"></section>
+        ${clan.playerManaged ? '<section class="clan-auxiliaries" data-clan-auxiliaries="detail" hidden></section>' : ''}
         <div class="clan-briefing">
             <section class="clan-goal-brief">
                 <div class="clan-block-title"><span>${uiIcon('target')}${text(clanGoalExplanation(clan, detail.order).mode)}</span><b>${text(goal.progress)}</b></div>
@@ -1676,6 +1688,14 @@ function renderClanDetail() {
     `;
     renderClanManager();
     renderClanWars();
+    if (clan.playerManaged) {
+        clanAuxiliaries.mount(els.clanDetail.querySelector('[data-clan-auxiliaries="detail"]'), {
+            clanId: clan.id,
+            clan,
+            members: detail.bots || [],
+            loadSpots: loadAssignableSpots
+        });
+    }
     for (const option of expandedSettings) els.clansModal.querySelector(`[data-clan-order-option="${option}"]`)?.setAttribute('open', '');
     els.clanDetail.scrollTop = scrollTop;
 }
@@ -1686,6 +1706,7 @@ function selectClan(clanId) {
     resetClanCrestGeneration();
     resetClanOrderDraft();
     resetClanBotControlState();
+    clanAuxiliaries.reset();
     state.clanManagerOpen = false;
     els.clanManagerDialog?.close();
     state.clanCrestMessage = null;
@@ -1755,9 +1776,9 @@ async function loadAssignableSpots({ force = false } = {}) {
     } finally {
         state.assignableSpotsLoading = false;
         if (state.clanOpen && state.clanDetail?.clan?.playerManaged) {
-            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within');
+            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within, .clan-auxiliaries:focus-within');
             const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
-            if (state.clanOrderDraft || editing || savingBotControl) {
+            if (state.clanOrderDraft || editing || savingBotControl || clanAuxiliaries.isEditing()) {
                 state.clanDetailDeferredRender = true;
             } else {
                 renderClanDetail();
@@ -2102,7 +2123,7 @@ async function updateClanBotSettings(botId, patchInput) {
                 const next = { ...(state.clanBotControlState || {}) };
                 delete next[id];
                 state.clanBotControlState = next;
-                if (els.clansModal?.querySelector('.clan-bot-controls:focus-within')) {
+                if (els.clansModal?.querySelector('.clan-bot-controls:focus-within, .clan-auxiliaries:focus-within') || clanAuxiliaries.isEditing()) {
                     state.clanDetailDeferredRender = true;
                 } else {
                     renderClanDetail();
@@ -2270,9 +2291,9 @@ async function loadClanDetail(id, { updateRoute = true } = {}) {
     } finally {
         if (requestId === state.clanRequest) {
             state.clanDetailLoading = false;
-            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within');
+            const editing = els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within, .clan-auxiliaries:focus-within');
             const savingBotControl = Object.values(state.clanBotControlState || {}).some((entry) => entry?.saving);
-            if (state.clanOrderDraft || editing || savingBotControl) state.clanDetailDeferredRender = true;
+            if (state.clanOrderDraft || editing || savingBotControl || clanAuxiliaries.isEditing()) state.clanDetailDeferredRender = true;
             else renderClans();
         }
     }
@@ -4607,7 +4628,8 @@ els.clansModal?.addEventListener('keydown', (event) => {
 els.clansModal?.addEventListener('focusout', () => {
     requestAnimationFrame(() => {
         if (!state.clanDetailDeferredRender || state.clanOrderDraft) return;
-        if (els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within')) return;
+        if (clanAuxiliaries.isEditing()) return;
+        if (els.clansModal?.querySelector('.clan-order-editor:focus-within, .clan-crest-generation:focus-within, .clan-bot-controls:focus-within, .clan-auxiliaries:focus-within')) return;
         renderClanDetail();
     });
 });

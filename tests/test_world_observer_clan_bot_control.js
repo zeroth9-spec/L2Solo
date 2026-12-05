@@ -918,6 +918,8 @@ async function runUiChecks() {
         },
         els: { clansModal: { querySelector: () => null } },
         window: { clearTimeout() {}, setTimeout() { return 1; } },
+        // app.js mounts the auxiliary squad module; this sandbox pins bot controls only.
+        clanAuxiliaries: { isEditing: () => false },
         UiLanguage,
         WorldObserverFormat,
         ROLE_LABELS: { dagger: 'Dagger', archer: 'Archer', healer: 'Healer', buffer: 'Buffer', spoiler: 'Spoiler', member: 'Member' },

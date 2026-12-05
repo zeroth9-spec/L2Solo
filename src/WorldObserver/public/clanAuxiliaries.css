@@ -1,0 +1,174 @@
+/* Auxiliary squads: the permanent clan squads inside the clan detail and the
+   clan manager. Every colour comes from application.css so both themes work. */
+.clan-auxiliaries {
+    display: block;
+    margin: 18px 0;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    color: var(--text);
+}
+
+.clan-auxiliaries[hidden] { display: none; }
+
+.clan-aux-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.clan-aux-heading { min-width: 240px; flex: 1 1 320px; }
+.clan-aux-title { margin: 4px 0 6px; font-size: 1.05rem; color: var(--text); }
+.clan-aux-description { margin: 0; color: var(--muted); font-size: .86rem; line-height: 1.45; }
+
+.clan-aux-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.clan-aux-button {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface-strong);
+    color: var(--text);
+    font: inherit;
+    font-size: .82rem;
+    font-weight: 600;
+    padding: 7px 12px;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+
+.clan-aux-button:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
+.clan-aux-button:disabled { opacity: .55; cursor: not-allowed; }
+.clan-aux-button.is-primary { background: var(--accent-bg); border-color: var(--gold); color: var(--gold); }
+.clan-aux-button.is-danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+
+.clan-aux-hint { margin: 10px 0 0; color: var(--faint); font-size: .78rem; line-height: 1.45; }
+.clan-aux-hint.is-warn { color: var(--amber); }
+
+.clan-aux-notice {
+    margin: 12px 0 0;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-size: .82rem;
+    background: var(--surface-strong);
+}
+
+.clan-aux-notice.is-success { border-color: var(--green); color: var(--green); }
+.clan-aux-notice.is-error { border-color: var(--red); color: var(--red); }
+.clan-aux-notice.is-info { border-color: var(--cyan); color: var(--cyan); }
+
+.clan-aux-loading,
+.clan-aux-empty { display: flex; align-items: center; gap: 10px; margin: 14px 0 0; color: var(--muted); font-size: .85rem; }
+
+.clan-aux-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+}
+
+.clan-aux-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: var(--surface-strong);
+}
+
+.clan-aux-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.clan-aux-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.clan-aux-card-title strong { font-size: .95rem; }
+.clan-aux-card-meta { color: var(--faint); font-size: .76rem; }
+
+.clan-aux-badge {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: .7rem;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--surface);
+}
+.clan-aux-badge[data-badge="active"] { border-color: var(--green); color: var(--green); }
+.clan-aux-badge[data-badge="hot"] { border-color: var(--amber); color: var(--amber); }
+.clan-aux-badge[data-badge="paused"] { border-color: var(--faint); color: var(--faint); }
+.clan-aux-badge[data-badge="pending"] { border-color: var(--red); color: var(--red); }
+
+.clan-aux-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.clan-aux-controls > label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: .74rem; }
+
+.clan-aux-select,
+.clan-aux-filter,
+.clan-aux-field input {
+    min-width: 150px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: .82rem;
+    padding: 6px 8px;
+}
+
+.clan-aux-filter { min-width: 120px; }
+.clan-aux-spot { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.clan-aux-filter-label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: .74rem; }
+
+.clan-aux-members { list-style: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; }
+.clan-aux-member { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: .8rem; }
+.clan-aux-member.is-empty { color: var(--faint); }
+.clan-aux-member-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.clan-aux-member-facts { color: var(--muted); font-size: .74rem; }
+.clan-aux-member-mark { margin-left: auto; color: var(--faint); font-size: .7rem; }
+.clan-aux-member-mark[data-mark="busy-in-another-party"],
+.clan-aux-member-mark[data-mark="out-of-formation"] { color: var(--amber); }
+.clan-aux-member-mark[data-mark="left-clan"] { color: var(--red); }
+.clan-aux-crown { color: var(--gold); font-size: .8rem; }
+
+.clan-aux-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.clan-aux-card-actions .clan-aux-button { flex: 1 1 auto; }
+
+.clan-aux-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 14px 0 0;
+    padding: 14px;
+    border: 1px solid var(--gold);
+    border-radius: 12px;
+    background: var(--accent-bg);
+}
+
+.clan-aux-form-head { display: flex; flex-direction: column; gap: 4px; }
+.clan-aux-form-head strong { font-size: .95rem; }
+.clan-aux-form-head span { color: var(--muted); font-size: .78rem; line-height: 1.4; }
+.clan-aux-form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.clan-aux-field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: .74rem; flex: 1 1 160px; }
+.clan-aux-field input { width: 100%; box-sizing: border-box; }
+
+.clan-aux-roster { border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; margin: 0; }
+.clan-aux-roster legend { padding: 0 6px; color: var(--muted); font-size: .76rem; }
+.clan-aux-roster legend b { color: var(--gold); font-weight: 700; }
+.clan-aux-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 4px 12px; max-height: 220px; overflow: auto; }
+
+.clan-aux-check { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: .8rem; cursor: pointer; }
+.clan-aux-check input { accent-color: var(--gold); }
+.clan-aux-check.is-taken { opacity: .6; cursor: not-allowed; }
+.clan-aux-check-facts { color: var(--muted); font-size: .72rem; }
+.clan-aux-check-owner { margin-left: auto; color: var(--amber); font-size: .7rem; }
+
+.clan-aux-form-message { margin: 0; color: var(--red); font-size: .8rem; }
+.clan-aux-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 720px) {
+    .clan-auxiliaries { padding: 12px; }
+    .clan-aux-list { grid-template-columns: 1fr; }
+    .clan-aux-actions .clan-aux-button { flex: 1 1 100%; }
+    .clan-aux-select, .clan-aux-filter, .clan-aux-field input { min-width: 0; width: 100%; }
+    .clan-aux-controls > label, .clan-aux-field, .clan-aux-filter-label { flex: 1 1 100%; }
+}

@@ -30,6 +30,12 @@ assert.strictEqual(UiLanguage.label('directive', 'auto'), 'Auto');
 assert.strictEqual(UiLanguage.label('directive', 'farm_spot'), 'Farm spot');
 assert.strictEqual(UiLanguage.label('directive', 'earn_adena'), 'Earn Adena');
 assert.strictEqual(UiLanguage.label('directive', 'standby_town'), 'Standby in town');
+assert.strictEqual(UiLanguage.label('squad', 'clan_not_player_managed'), 'Only a player-managed clan can keep auxiliary squads');
+assert.strictEqual(UiLanguage.label('squad', 'squad_changed'), 'The squad changed while you were editing. Review it and try again');
+assert.strictEqual(UiLanguage.label('squad', 'squad_name_taken'), 'This clan already has a squad with that name');
+assert.strictEqual(UiLanguage.label('squad', 'assigned_spot_required'), 'Choose a hunting spot to activate Farm spot');
+assert.strictEqual(UiLanguage.label('squad', 'member_already_in_squad'), 'One of these bots is already in another squad');
+assert.strictEqual(UiLanguage.label('squad', 'main_party_preset_required'), 'Save a main party in game first: export needs a base composition');
 assert.strictEqual(UiLanguage.label('reason', 'future_runtime_code'), 'Future runtime code',
     'unknown runtime codes must still be readable');
 assert.strictEqual(UiLanguage.humanize('partyWait'), 'Party wait');

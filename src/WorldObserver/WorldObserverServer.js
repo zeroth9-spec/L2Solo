@@ -29,6 +29,7 @@ const ColdCombatProfile = invoke('GameServer/Bot/Population/ColdCombatProfile');
 const BackgroundPartyState = invoke('GameServer/Bot/Population/BackgroundPartyState');
 const ClanBotControlService = invoke('GameServer/Clan/ClanBotControlService');
 const ClanBotControlPolicy = invoke('GameServer/Clan/ClanBotControlPolicy');
+const ClanAuxiliarySquadRoutes = require('./ClanAuxiliarySquadRoutes');
 const ClanCrestService = invoke('GameServer/Clan/ClanCrestService');
 const ClanCrestGeneration = invoke('GameServer/Clan/CrestGeneration/Runtime');
 const { monogramColors } = require('../GameServer/Clan/CrestGeneration/Monogram');
@@ -3587,6 +3588,7 @@ function route(request, response) {
     if (serveChangesAndClanReads(request, response, url)) return;
     if (handleClanOrderRoutes(request, response, url)) return;
     if (handleClanBotControlRoutes(request, response, url)) return;
+    if (ClanAuxiliarySquadRoutes(request, response, url, { readJsonBody, sendJson, invalidateClanBotCaches })) return;
     if (handleClanCrest(request, response, url)) return;
     if (serveDetailReads(request, response, url)) return;
     if (serveStatic(request, response, url)) return;
