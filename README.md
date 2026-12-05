@@ -4,11 +4,12 @@
 
 
 # L2Solo (C4: Scions of Destiny)
-
+> **Custom Fork Notice:** This fork extends L2Solo with fine-grained control over player-managed clan bots, persistent autonomous auxiliary squads, and multi-alt autopilot companions with personas and combat policies. See **[FORK_FEATURES.md](FORK_FEATURES.md)** for the full feature overview and API reference, and **[UPSTREAM_SYNC.md](UPSTREAM_SYNC.md)** for upstream merge invariants.
 Old-school Lineage 2 solo play, locally in a live world with over 1700 bot population.
 
 L2Solo is a local-first Lineage II C4 server emulator, tuned for a solo MMORPG experiment: one real player, a live world, and bots with AI that makes the server feel alive.
 Nothing is auto-generated. Everything in the world is the result of a player's or a bot's actions.
+
 
 **Project status:** PUBLIC BETA
 
