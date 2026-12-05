@@ -147,6 +147,18 @@ const rift = Service.decorate(NOQUEST_PAGE, plain, npcOf(8488));
 assert.strictEqual(rift.includes('You are either not on a quest'), false, 'the noquest line must not pad the greeting');
 assert.match(rift, /c4-chat 8488 2/, 'the C4 lore links must survive on such an NPC');
 
+// 7b. A gatekeeper keeps its whole menu: travel, diamonds and the quest branch
+// must survive under the C4 greeting, and the generic line gives way to it.
+const GatekeeperTeleports = invoke('GameServer/World/C4GatekeeperTeleports');
+const gatekeeperMenu = GatekeeperTeleports.menu(7080, true);
+const gatekeeper = Service.decorate(gatekeeperMenu, plain, npcOf(7080));
+assert.match(gatekeeper, /^<html><body>Gatekeeper Clarissa:<br>We Gatekeepers use the will of the Gods/);
+for (const action of ['gatekeeper-teleport', 'diamond-exchange', 'gatekeeper-quest']) {
+    assert.ok(gatekeeper.includes(`<a action="bypass -h ${action}">`), `gatekeeper 7080 must keep ${action}`);
+}
+assert.strictEqual(gatekeeper.includes('How can I help you?'), false, 'the C4 text replaces the generic line');
+assert.ok(gatekeeper.length < MAX_PAGE, `the decorated gatekeeper menu must fit the client page, got ${gatekeeper.length}`);
+
 // 8. Karma adds the pack's refusal as a warning line; nothing is locked.
 const warned = Service.decorate(MERCHANT_PAGE, sessionAt(83400, 147943, 1), npcOf(7001));
 assert.match(warned, /I have nothing to sell to a scoundrel like you/);

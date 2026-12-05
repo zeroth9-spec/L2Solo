@@ -106,10 +106,9 @@ function npcTalk(session, npc) {
 
 function showGatekeeperTalk(session, npc, hasQuest) {
     const C4GatekeeperTeleports = invoke('GameServer/World/C4GatekeeperTeleports');
-    session.dataSendToMe(ServerResponse.npcHtml(
-        npc.fetchId(),
-        C4GatekeeperTeleports.menu(npc.fetchSelfId(), hasQuest)
-    ));
+    // The C4 greeting of the gatekeeper, above its travel, diamond and quest links.
+    const menu = C4NpcDialogueService.decorate(C4GatekeeperTeleports.menu(npc.fetchSelfId(), hasQuest), session, npc);
+    session.dataSendToMe(ServerResponse.npcHtml(npc.fetchId(), menu));
     session.dataSendToMe(ServerResponse.actionFailed());
 }
 
