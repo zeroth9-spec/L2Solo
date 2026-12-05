@@ -774,6 +774,7 @@ const tests = [
     'tests/test_clan_bot_class_plan.js',
     'tests/test_clan_bot_stage2_control.js',
     'tests/test_clan_bot_stage3_directives.js',
+    'tests/test_clan_auxiliary_squads.js',
     'tests/test_player_managed_clan.js',
     'tests/test_clan_orders.js',
     'tests/test_clan_simulation_slice0.js',

@@ -103,7 +103,8 @@ function sameIds(left = [], right = []) {
 }
 
 function protectedClanParty(party) {
-    return Number(party?.stats?.objective?.clanId || party?.stats?.acquisitionGoal?.clanGoal?.clanId || 0) > 0;
+    return Number(party?.stats?.objective?.clanId || party?.stats?.acquisitionGoal?.clanGoal?.clanId || 0) > 0
+        || require('./Auxiliary/ClanSquadPolicy').isSquadParty(party);
 }
 
 function requiredRoleParties(clan) {

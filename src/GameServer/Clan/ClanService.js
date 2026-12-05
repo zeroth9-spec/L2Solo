@@ -427,6 +427,14 @@ const ClanService = {
                 }
                 removeMemberFromCache(clan.id, member.id);
                 syncSocialMemberships();
+                // The clan's auxiliary squads lose the member (Clan/Auxiliary): its
+                // control goes back to it, a squad under its minimum is paused.
+                try {
+                    invoke('GameServer/Clan/Auxiliary/ClanSquadService').onMemberRemoved(clan.id, member.id)
+                        .catch((error) => utils.infoWarn('ClanSquad', 'member removal hook failed: %s', error.message));
+                } catch (error) {
+                    utils.infoWarn('ClanSquad', 'member removal hook failed: %s', error.message);
+                }
                 return Database.syncPlayerManagedClan(clan.id).catch((error) => {
                     utils.infoWarn('Clan', 'player-managed sync failed after member removal: %s', error.message);
                     return { ok: false, code: 'automation_sync_failed' };
@@ -512,6 +520,13 @@ const ClanService = {
             });
             deleteClan(number(clan.id));
             syncSocialMemberships();
+            // The clan's auxiliary squads end with it (Clan/Auxiliary).
+            try {
+                invoke('GameServer/Clan/Auxiliary/ClanSquadService').onClanDisbanded(clan.id)
+                    .catch((error) => utils.infoWarn('ClanSquad', 'disband hook failed: %s', error.message));
+            } catch (error) {
+                utils.infoWarn('ClanSquad', 'disband hook failed: %s', error.message);
+            }
             return { ok: true, clan, sessions, memberIds: result.memberIds || [] };
         });
     },

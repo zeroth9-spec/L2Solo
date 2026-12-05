@@ -169,7 +169,11 @@ function leveling(state, options = {}) {
     const current = options.currentSpot || null;
     const targetLevel = LevelingRoutes.targetLevelForState(state, options);
     const soloSearch = solo(state, options.mode);
-    const earnAdena = soloSearch && invoke('GameServer/Clan/ClanBotControlPolicy').isEarnAdenaDirective(state, null, Number(options.timestamp || Date.now()));
+    // A party of a player's auxiliary squad asks for money by its own directive
+    // (ClanSquadPolicy.routeStats put it on the state), as a solo bot's does.
+    const squadAdena = state?.stats?.auxiliarySquad?.directive === 'earn_adena';
+    const earnAdena = squadAdena || soloSearch
+        && invoke('GameServer/Clan/ClanBotControlPolicy').isEarnAdenaDirective(state, null, Number(options.timestamp || Date.now()));
     const starter = Spots.isProtectedStarterCohort(state);
     const currentMatch = current ? LevelingRoutes.scoreSpot(current, state, options) : null;
     // One reader per search: profiles and safety are read once.

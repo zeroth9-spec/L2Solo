@@ -465,6 +465,9 @@ async function activate(partyId, reason = 'near_player', options = {}) {
         party = Parties.find(partyId);
         states = members(party);
         if (!ready(party, states)) throw Error('party_changed');
+        // An auxiliary squad keeps its own ground on activation (ClanSquadPolicy):
+        // the placement then puts its members around it, not around the player.
+        states = require('../../Clan/Auxiliary/ClanSquadPolicy').withHeldSpot(party, states);
         const floor = invoke('GameServer/Bot/Population/FloorAwareActivationPolicy');
         if (options.playerLoc && floor.filterCandidates(states, { playerLoc: options.playerLoc, reason }).accepted.length !== states.length) {
             throw Error('party_floor_mismatch');

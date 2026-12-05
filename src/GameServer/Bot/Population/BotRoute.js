@@ -158,7 +158,10 @@ function choose(state, currentSpot, party, partyMembers = [], { spots, timestamp
             ...state,
             spotId: party.spotId || state.spotId,
             party: { ...(state.party || {}), partyId: party.partyId, role },
-            stats: { ...(state.stats || {}), routeMode: 'party' }
+            stats: { ...(state.stats || {}), routeMode: 'party',
+                // The squad's directive reaches this search's economics (an
+                // earn_adena squad weighs money first; ClanSquadPolicy).
+                ...(require('../../Clan/Auxiliary/ClanSquadPolicy').routeStats(party) || {}) }
         }
         : fallbackSpot
             ? { ...state, spotId: null }

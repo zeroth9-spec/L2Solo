@@ -8,6 +8,8 @@ function elective(party, now) {
     return party.status === 'active' && !party.stats?.objective?.clanGoalKey
         && !party.stats?.warOperation
         && party.stats?.objective?.priority !== 'required'
+        // A player's auxiliary squad is no free capacity (ClanSquadPolicy).
+        && !require('../../Clan/Auxiliary/ClanSquadPolicy').isSquadParty(party)
         && !MarketBreak.pending(party, now).length
         && !party.stats?.travel && !party.stats?.coldCompetition?.wait;
 }

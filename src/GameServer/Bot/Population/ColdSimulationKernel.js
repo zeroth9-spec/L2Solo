@@ -1974,7 +1974,12 @@ class ColdSimulationKernel {
         const eligible = new Set((PartyRewardMathModule ||= require('../../Actor/PartyRewardMath')).validMemberIndexes(run.members.map(member => Number(member.level || 1))));
         const decides = !meetingPending && !rescuing && !party.stats?.warOperation && !BackgroundPartyLifecycle.raidStarted(party)
             && !CraftMaterialPartyRoute.evacuating(party);
-        const duty = PartyMarketBreak.clanDuty(party);
+        // An auxiliary squad holds its roster (Clan/Auxiliary/ClanSquadPolicy): its
+        // bag trip is a duty trip with a return ticket, and none of a player's
+        // parties takes a voluntary leave out of it (an outleveled member, a funded
+        // bridge, a sooner solo answer all stay).
+        const squad = require('../../Clan/Auxiliary/ClanSquadPolicy').keepsMembers(party);
+        const duty = PartyMarketBreak.clanDuty(party) || squad;
         const absent = duty && PartyMarketBreak.pending(party, timestamp).length > 0;
         // A required objective (not a material hunt's, whose quotas end it) goes on while
         // enough members' plans still need a party; a member whose need of it ended is done.
@@ -1994,10 +1999,11 @@ class ColdSimulationKernel {
             const woken = Situations.woken(stats, 'party_stay');
             if (record?.stayHeld && !(absent && woken && record.stayHeld.partyId === String(party.partyId))) record.stayHeld = null;
             if (decides && woken && record?.stayHeld?.seq !== seq) {
-                const { answer, reason } = Stay.decide(member, { now: timestamp, outleveled: !!outleveled, clanDuty: duty,
+                const { answer, reason } = Stay.decide(member, { now: timestamp, outleveled: !squad && !!outleveled, clanDuty: duty,
                     requiredObjective: required,
-                    bridgeReason: this.equipmentBridgeReason,
-                    soloSooner: () => !!this.soloSooner?.({ member, party, members: run.members, timestamp, shares }) });
+                    bridgeReason: squad ? null : this.equipmentBridgeReason,
+                    soloSooner: () => !squad
+                        && !!this.soloSooner?.({ member, party, members: run.members, timestamp, shares }) });
                 if (answer === 'trip' && duty && (absent || trips.length)) {
                     if (!record?.stayHeld) Situations.note('party:stay_trip:held');
                     if (record) record.stayHeld = { partyId: String(party.partyId), seq };

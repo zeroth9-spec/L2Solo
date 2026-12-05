@@ -304,6 +304,15 @@ function partyLimitsForObjective(objective = null) {
     return PartyRequestPlanner.limitsForObjective(objective);
 }
 
+// A returning member's party bound: an auxiliary squad is capped by its own
+// roster bound (ClanSquadPolicy), any other party by its objective's limits.
+function squadLimits(party) {
+    const Policy = require('../../Clan/Auxiliary/ClanSquadPolicy');
+    return Policy.isSquadParty(party)
+        ? { maxSize: Policy.MAX_MEMBERS }
+        : partyLimitsForObjective(party?.stats?.objective);
+}
+
 function requiresClanEquipmentParty(state) {
     const objective = partyObjectiveForState(state);
     return objective?.status === 'open'
@@ -355,6 +364,12 @@ async function applyPartyStayTrips(party, trips = [], timestamp = Date.now()) {
         const goal = PartyMarketBreak.goal(party, member, timestamp, need);
         const travel = goal && GoalExecutor.beginMarketTravel(member, goal, timestamp);
         const departure = travel && PartyMarketBreak.departure(party, member, travel, timestamp, need);
+        // An auxiliary squad's trip carries no clan objective: its ticket is the
+        // party id (PartyMarketBreak.sameObjective), never a fake objective.
+        if (departure && require('../../Clan/Auxiliary/ClanSquadPolicy').isSquadParty(party) && !party.stats?.objective) {
+            departure.stats.partyMarketReturn.objective = null;
+            delete departure.stats.clanPartyObjective;
+        }
         if (!departure) { Situations.note('party:stay_trip:refused'); continue; }
         const left = await LifeState.leaveParty(departure, 'market_break', { ownerHandoff: true });
         if (!left) continue;
@@ -388,7 +403,7 @@ async function resumePartyMarketBreak(state, timestamp) {
         const saved = await LifeState.upsertState(waiting, 'meeting_party_return_wait');
         return { ok: !!saved, state: saved || state, reason: 'meeting_party_hot' };
     }
-    if (party?.status === 'active' && matching && party.memberIds.length < partyLimitsForObjective(party?.stats?.objective).maxSize) {
+    if (party?.status === 'active' && matching && party.memberIds.length < squadLimits(party).maxSize) {
         const members = await LifeState.statesForParty(party.partyId);
         if (members.length !== party.memberIds.length) return { ok: false, state, reason: 'party_return_retry' };
         if (meeting) {
@@ -1328,6 +1343,8 @@ const PopulationService = {
             run: () => this.opportunisticRaids?.maintain() });
         registry.register({ name: 'clan_wars', intervalMs: 5000, offsetMs: 60000,
             run: () => this.clanWars?.pulse() });
+        registry.register({ name: 'clan_squads', intervalMs: 30000, offsetMs: 12000,
+            run: () => this.clanSquads?.pulse() });
 
         if (ClanSimulationConfig.enabled !== false) {
             const clanIntervalMs = Math.max(1000, Number(ClanSimulationConfig.resolveIntervalMs) || 60000);
@@ -3387,5 +3404,10 @@ PopulationService.openMarketListing = openMarketListing;
 PopulationService.partyLimitsForObjective = partyLimitsForObjective;
 PopulationService.requiresClanEquipmentParty = requiresClanEquipmentParty;
 PopulationService.partyObjectivesShareRoute = partyObjectivesShareRoute;
+// The auxiliary squads (Clan/Auxiliary/ClanSquadService) and the two party
+// primitives a squad's forming needs: the population's own, never a copy.
+PopulationService.clanSquads = invoke('GameServer/Clan/Auxiliary/ClanSquadService');
+PopulationService.commitPartyMembership = commitPartyMembership;
+PopulationService.releaseOrdinaryPartyMember = releaseOrdinaryPartyMember;
 
 module.exports = PopulationService;

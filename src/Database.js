@@ -2170,7 +2170,11 @@ function applySchemaMigrations() {
         ['player-autopilot-goals', () => connection.exec(`CREATE TABLE IF NOT EXISTS player_autopilot (
             characterId INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
             goal TEXT NOT NULL, result TEXT NOT NULL, collected INTEGER NOT NULL DEFAULT 0
-        )`)]
+        )`)],
+        // Auxiliary squads of a player-managed clan (Clan/Auxiliary): the registry
+        // of what the player asked for. The parties they run in stay in
+        // bot_background_parties (stats.auxiliarySquad, partyId aux_<id>_<generation>).
+        ['clan-auxiliary-squads', () => require('./GameServer/Clan/Auxiliary/ClanSquadRepository').install(connection)]
     ];
     const migrate = (apply, record) => {
         connection.exec('BEGIN IMMEDIATE');
@@ -12606,6 +12610,7 @@ for (const name of ['refreshRecommendations', 'giveRecommendation', 'fetchRecomm
 }
 Object.assign(Database, require('./GameServer/Clan/ClanAllianceRepository')({ one, all, write, inTransaction, withCharacterFlushes, ClanLevelSp, recordClanGoalEventUnsafe }));
 Object.assign(Database, require('./GameServer/Clan/ClanAmbitionRepository')({ one, all, write, inTransaction, withCharacterFlushes, ClanLevelSp }));
+Object.assign(Database, require('./GameServer/Clan/Auxiliary/ClanSquadRepository').create({ one, all, write, inTransaction, now }));
 
 Object.assign(Database, require('./GameServer/ClanHall/Repository')({
     one, all, write, inTransaction, inPreparedTransaction, inPreparedTransactionBatch, withCharacterFlush, updateColdInventorySnapshotUnsafe,
