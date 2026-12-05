@@ -1,5 +1,6 @@
 const ServerResponse = invoke('GameServer/Network/Response');
 const NpcExchangeShopLists = require('./NpcExchangeShopLists');
+const C4NpcDialogueService = invoke('GameServer/World/C4NpcDialogueService');
 
 function npcTalk(session, npc) {
     const title = npc.fetchTitle?.() || '';
@@ -124,7 +125,7 @@ function showDefaultTalk(session, npc, options = {}) {
             '<a action="bypass -h warehouse clan-deposit">Deposit item</a><br>',
             '<a action="bypass -h warehouse clan-withdraw">Withdraw item</a>'
         ] : [];
-        session.dataSendToMe(ServerResponse.npcHtml(npc.fetchId(), [
+        session.dataSendToMe(ServerResponse.npcHtml(npc.fetchId(), C4NpcDialogueService.decorate([
             '<html><body><center><br>Personal Warehouse<br><br>',
             '<a action="bypass -h warehouse deposit">Deposit item</a><br>',
             '<a action="bypass -h warehouse withdraw">Withdraw item</a>',
@@ -133,7 +134,7 @@ function showDefaultTalk(session, npc, options = {}) {
                 ? ['<br><a action="bypass -h second-profession">Second profession transfer (3 marks)</a><br>'] : []),
             ...(options.questLink ? [`<a action="bypass -h html ${npc.fetchSelfId()}-quest">Quest</a><br>`] : []),
             '</center></body></html>'
-        ].join('')));
+        ].join(''), session, npc)));
         session.dataSendToMe(ServerResponse.actionFailed());
         return;
     }
@@ -156,6 +157,8 @@ function showDefaultTalk(session, npc, options = {}) {
     if (invoke('GameServer/Pets/PetExchangeData').managers.has(npc.fetchSelfId())) {
         html = html.replace(/<\/body>/i, '<br><a action="bypass -h pet-exchange">Exchange a Pet Ticket</a><br></body>');
     }
+    // The C4 greeting of the NPC, above the buttons this server implements.
+    html = C4NpcDialogueService.decorate(html, session, npc);
 
     session.dataSendToMe(ServerResponse.npcHtml(npc.fetchId(), html));
     // C4 keeps the interaction pending until the response is terminated.
