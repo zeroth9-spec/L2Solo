@@ -865,6 +865,7 @@ const tests = [
     'tests/test_equipment_removal_sync.js',
     'tests/test_fall_damage.js',
     'tests/test_gatekeeper_teleports.js',
+    'tests/test_c4_npc_dialogues.js',
     'tests/test_travel_routes.js',
     'tests/test_trip_payment.js',
     'tests/test_c4_cruma_tower_teleports.js',
