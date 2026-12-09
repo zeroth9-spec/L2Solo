@@ -22,6 +22,7 @@ const CompanionEquipmentShopping = invoke('GameServer/Bot/AI/CompanionEquipmentS
 const TownPathfinder = invoke('GameServer/Bot/AI/TownPathfinder');
 const BotRetreatPlanner = invoke('GameServer/Bot/AI/BotRetreatPlanner');
 const PartyClassTactics = invoke('GameServer/Bot/AI/PartyClassTactics');
+const MultiPull = invoke('GameServer/Bot/AI/MultiPull/PartyMultiPull');
 const BotRaidSafety = invoke('GameServer/Bot/AI/BotRaidSafety');
 const HotActorLodPolicy = invoke('GameServer/Bot/AI/HotActorLodPolicy');
 const TownServiceCatalog = invoke('GameServer/Bot/Economy/TownServiceCatalog');
@@ -1793,6 +1794,20 @@ const FollowingState = {
                     activeMobs: activePartyThreats.length
                 });
                 castSkillOn(session, bot, Generics, massAggro.target, massAggro.skill, true);
+            }
+        }
+
+        // A delivered multi-pull pack is a tank problem: take it off the puller
+        // before the ordinary threat branches answer one mob at a time.
+        if (!acted && role === 'tank' && !isBusy(bot)) {
+            const trainTaunt = MultiPull.deliveryTaunt(session, bot, playerSession);
+            if (trainTaunt) {
+                acted = true;
+                recordRoleDecision(session, bot, 'protect_party', trainTaunt.reason, {
+                    skillId: trainTaunt.skill.fetchSelfId(),
+                    activeMobs: activePartyThreats.length
+                });
+                castSkillOn(session, bot, Generics, trainTaunt.target, trainTaunt.skill, true);
             }
         }
 

@@ -1003,6 +1003,7 @@ const tests = [
     'tests/test_native_item_requests.js',
     'tests/test_native_ui_character_switch.js',
     'tests/test_party_pull_pause.js',
+    'tests/test_party_multipull.js',
     'tests/test_party_revival.js',
     'tests/test_party_revival_handoff.js',
     'tests/test_path_obstacle.js',
@@ -1630,6 +1631,7 @@ const defaultConfigTests = new Set([
     'tests/test_kit_profile_gear_gain.js',
     'tests/test_hunt_cycle.js',
     'tests/test_wish_quantity_allocation.js',
+    'tests/test_party_multipull.js',
 ]);
 // Gate: a test file nobody lists is a test CI never runs (E297). Checked before
 // anything runs, also for --list, so the mistake shows up on the developer's machine.

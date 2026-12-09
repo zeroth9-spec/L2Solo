@@ -9,6 +9,7 @@ const SummonerTactics = invoke('GameServer/Bot/AI/SummonerTactics');
 const RestPolicy = invoke('GameServer/Bot/AI/RestPolicy');
 const Support = invoke('GameServer/Bot/AI/BotSupportPlanner');
 const HuntingVisibility = invoke('GameServer/Bot/AI/BotHuntingVisibility');
+const MultiPull = invoke('GameServer/Bot/AI/MultiPull/PartyMultiPull');
 const Spots = invoke('GameServer/Bot/AI/SpotService');
 const SpotProfiles = invoke('GameServer/Bot/Population/SpotProfiles');
 const SpotTravel = invoke('GameServer/Bot/AI/BotSpotTravel');
@@ -388,6 +389,11 @@ function tick(session, bot, Generics, AI, now = Date.now()) {
         bot.attack?.abortCast?.(session, bot);
     }
     if (bot.state.fetchCasts?.()) return true;
+    // A hot background party may pull a train of its own (its own config flag;
+    // off by default). The adapter answers false for every doubt.
+    if (MultiPull.tickBackgroundParty(session, bot, Generics, AI, {
+        party, members, owner, groupOwner, raidObjective, radius, now
+    })) return true;
     const near = members.filter(s => Threats.distance(s.actor, owner.actor) <= radius);
     const nearGroup = Expedition.partyMembers(near, party, session);
     // A member restarted in town goes back on its own threat only: the party's

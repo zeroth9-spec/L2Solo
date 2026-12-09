@@ -4,6 +4,7 @@ const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const ClassProgression = invoke('GameServer/ClassProgression');
 const Intent = invoke('GameServer/Bot/AI/BotSkillIntent');
 const SkillRules = invoke('GameServer/Skills/C4SkillRules');
+const MultiPull = invoke('GameServer/Bot/AI/MultiPull/PartyMultiPull');
 
 const DESTROYER_CLASS_ID = 46;
 
@@ -138,6 +139,10 @@ function tankControlAction(actor, threats, options = {}) {
 
 function supportCrowdControl(actor, threats, { primaryTargetId = null, selfDefense = false, raid = false, canAttempt = null } = {}) {
     const role = BotRoles.inferRole(actor);
+    // A multi-pull delivers its mobs to the tank: controlling one of them stops
+    // it from coming, so those are not control targets (self-defense stays).
+    if (!raid) threats = MultiPull.filterControlTargets(actor, threats, { selfDefense });
+    if (!raid && threats.length === 0) return null;
     if (raid) {
         const skills = (actor?.skillset?.fetchSkills?.() || actor?.skillset?.skills || [])
             .filter(skill => skill.fetchTargetKind?.() === 'enemy' && skill.fetchSkillType?.() === SkillRules.EFFECT)
