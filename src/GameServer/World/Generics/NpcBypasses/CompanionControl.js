@@ -5,6 +5,7 @@ const BotRoles = invoke('GameServer/Bot/AI/BotRoles');
 const BotStatus = invoke('GameServer/Bot/AI/BotStatus');
 const Html = invoke('GameServer/World/Generics/HtmlKit');
 const PartyCompanionService = invoke('GameServer/Bot/AI/PartyCompanionService');
+const MultiPull = invoke('GameServer/Bot/AI/MultiPull/PartyMultiPull');
 
 // C4 limits NpcHtmlMessage to 8192 characters. Five compact party cards fit
 // safely; a full eight-member party therefore uses a second page.
@@ -331,7 +332,8 @@ function companionView(companionSession, settings) {
     return {
         id: bot.fetchId(), name: bot.fetchName(), level: bot.fetchLevel(),
         classId: profession.classId, className: profession.className || 'Unknown profession', role, stance,
-        order: roleDecision, note, canPull, isPuller, stayActive, noteColor
+        order: roleDecision, note: MultiPull.decorateNote(note, companionSession, settings),
+        canPull, isPuller, stayActive, noteColor
     };
 }
 

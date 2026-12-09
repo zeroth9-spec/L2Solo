@@ -10,6 +10,7 @@ const HuntingVisibility = invoke('GameServer/Bot/AI/BotHuntingVisibility');
 const NpcObjectIndex = require('../../World/NpcObjectIndex');
 const NpcAggro = invoke('GameServer/Npc/NpcAggro');
 const SpotService = invoke('GameServer/Bot/AI/SpotService');
+const MultiPull = invoke('GameServer/Bot/AI/MultiPull/PartyMultiPull');
 
 const PULL_SEARCH_RADIUS = 2200;
 const PULL_CONTACT_DISTANCE = 260;
@@ -53,7 +54,11 @@ function enabled(settings) {
     return settings?.pullMode === 'bot' || settings?.pullMode === 'leader';
 }
 
-function pullerRank(actor) {
+function pullerRank(actor, settings = null) {
+    // A multi-pull train admits a tank and (when the server allows them) a
+    // polearm, and nothing else; a single pull keeps the vanilla ranks.
+    const trainRank = MultiPull.pullerRank(actor, settings);
+    if (trainRank !== undefined) return trainRank;
     const role = BotRoles.inferRole(actor);
     if (role === 'tank') return 0;
     if (role === 'dagger') return 1;
@@ -69,9 +74,9 @@ function resolvePuller(leaderSession, settings) {
 
     const companions = PartyAwareness.partySessions(leaderSession)
         .filter((memberSession) => memberSession !== leaderSession)
-        .filter((memberSession) => pullerRank(memberSession.actor) < Number.MAX_SAFE_INTEGER)
+        .filter((memberSession) => pullerRank(memberSession.actor, settings) < Number.MAX_SAFE_INTEGER)
         .sort((a, b) => (
-            pullerRank(a.actor) - pullerRank(b.actor) ||
+            pullerRank(a.actor, settings) - pullerRank(b.actor, settings) ||
             Number(a.actor.fetchId()) - Number(b.actor.fetchId())
         ));
     if (companions.length === 0) return null;
@@ -121,6 +126,10 @@ function clearFinishedTarget(leaderSession) {
     // pull target remains alive in the old region. Do not let that orphaned
     // id keep the party in combat or make a bot attack a despawned entity.
     if (!npc || npc.isDead?.() || BotRaidSafety.isProtectedRaidEntity(npc) || distance(point(leaderSession.actor), point(npc)) > PULL_ABANDON_DISTANCE) {
+        // A train outlives the mob the party just killed: the next living mob of
+        // the pack becomes the shared target instead of ending the pull.
+        const rotated = MultiPull.rotateTarget(leaderSession, npc);
+        if (rotated) return rotated;
         leaderSession.partyPullState = {};
         return null;
     }
@@ -202,7 +211,7 @@ function pauseReason(leaderSession, puller) {
     // party's intended fight from first aggro until it dies.
     const combat = PartyCombatState.combatState(leaderSession, {
         ignoreTravellingPuller: true,
-        ignoreTargetIds: state.targetId ? [state.targetId] : []
+        ignoreTargetIds: MultiPull.ignoreIds(state, puller?.actor?.fetchId?.())
     });
     if (combat.active) return 'party_under_attack';
 
@@ -450,6 +459,10 @@ function tickBotPuller(session, bot, leaderSession, settings, Generics, BotAI, s
     const puller = resolvePuller(leaderSession, settings);
     if (!puller || puller.session !== session) return { handled: false, puller };
 
+    // A train drives the whole pull itself; `null` keeps the vanilla code.
+    const trainAction = MultiPull.tickPuller(session, bot, leaderSession, settings, Generics, BotAI);
+    if (trainAction) return trainAction;
+
     let target = clearFinishedTarget(leaderSession);
     let state = pullState(leaderSession);
     // Any mob that has already committed to the travelling puller is a valid
@@ -678,7 +691,7 @@ function current(leaderSession, settings) {
             targetDeliveredToCamp(leaderSession, target)
         )
         : targetIsEngageable(leaderSession, target, puller);
-    return {
+    return MultiPull.decorateCurrent({
         enabled: true,
         puller,
         target,
@@ -687,7 +700,7 @@ function current(leaderSession, settings) {
         phase: state.phase || null,
         selectionScore: state.selectionScore ?? null,
         selectionReasons: state.selectionReasons || []
-    };
+    }, leaderSession, settings);
 }
 
 module.exports = {

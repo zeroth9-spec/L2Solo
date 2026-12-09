@@ -169,6 +169,8 @@ function dispatchLocalCommand(session, data) {
         return true;
     }
     if (invoke('GameServer/Bot/AI/PlayerPartyPreset').handleCommand(session, data.text)) return true;
+    // `.pull` (the party train) is answered here; `.pullparty` and `!` routes stay below.
+    if (invoke('GameServer/Bot/AI/MultiPull/PartyMultiPullCommand').handleCommand(session, data.text)) return true;
     if (invoke('GameServer/Bot/AI/ClanCommandParty').handleCommand(session, data.text)) return true;
 
     if (data.text === '.leave') {

@@ -16,9 +16,14 @@ const DEFAULT_PARTY_SETTINGS = {
     combatMode: 'assist',
     pullMode: 'auto',
     pullerId: null,
+    // Mobs per pull. 1 is the vanilla single-mob pull; a train is opt-in from
+    // the `.pull` command (MultiPullPolicy clamps it).
+    pullCount: 1,
     lootPickupEnabled: true,
     itemLastLootIndex: -1
 };
+const MIN_PULL_COUNT = 1;
+const MAX_PULL_COUNT = 6;
 const PARTY_LOOT_RADIUS = 2500;
 const PARTY_GROUND_LOOT_LEASH_RADIUS = 1200;
 const GROUND_LOOT_SCAN_INTERVAL_MS = 500;
@@ -123,6 +128,14 @@ function updateSettings(leaderSession, patch = {}) {
             settings[key] = patch[key];
         }
     });
+    // The one writer of the train size: a count outside the party's means is
+    // clamped here, so no caller has to remember the limits.
+    if (hasOwn(patch, 'pullCount')) {
+        const parsed = Number(settings.pullCount);
+        settings.pullCount = Number.isFinite(parsed)
+            ? Math.min(MAX_PULL_COUNT, Math.max(MIN_PULL_COUNT, Math.floor(parsed)))
+            : MIN_PULL_COUNT;
+    }
     const next = getSettings(leaderSession);
     membersForLeader(leaderSession).forEach((companionSession) => {
         companionSession.autoTaunt = next.pullMode !== 'off';

@@ -54,7 +54,11 @@ function travellingPull(leaderSession) {
     return {
         active: ['approach', 'aggro', 'return'].includes(pull.phase),
         pullerId: Number(pull.pullerId || 0) || null,
-        targetId: Number(pull.targetId || 0) || null
+        targetId: Number(pull.targetId || 0) || null,
+        // A multi-pull delivers a whole pack: every mob of it is on its way in,
+        // not a party threat (empty for a single pull, so nothing changes).
+        targetIds: [Number(pull.targetId || 0), ...(pull.multi?.active === true ? pull.multi.targetIds || [] : [])]
+            .map((id) => Number(id || 0)).filter(Boolean)
     };
 }
 
@@ -92,7 +96,7 @@ function combatState(leaderSession, options = {}) {
     if (threat?.actor && !ignoredTargetIds.has(actorId(threat.actor))) {
         const isTravellingPullTarget = pull.active &&
             options.ignoreTravellingPuller === true &&
-            actorId(threat.actor) === pull.targetId &&
+            pull.targetIds.includes(actorId(threat.actor)) &&
             Number(threat.targetId || 0) === pull.pullerId;
         if (!isTravellingPullTarget) {
             return { active: true, reason: 'threat_targeting_party', target: threat.actor };
