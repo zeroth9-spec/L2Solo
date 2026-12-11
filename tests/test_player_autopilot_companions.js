@@ -221,6 +221,47 @@ async function checkRunningAlts() {
     assert.deepEqual(ClanPolicy.effectiveCombatPolicy(first), NEUTRAL);
 }
 
+async function checkDeadCompanion() {
+    const first = World.user.sessions.find(session => session.actor.fetchId() === 1);
+    const second = World.user.sessions.find(session => session.actor.fetchId() === 2);
+    const leader = { actor: second.actor, name: 'Leader', dataSendToMe() {} };
+    const run = Bridge.runOf(1);
+    // The run timer must see a dead alt: isDead()/fetchHp() are the only probes.
+    const nativeDead = first.actor.isDead;
+    const nativeHp = first.actor.fetchHp;
+    first.actor.isDead = () => true;
+    first.actor.fetchHp = () => 0;
+    const nativeTick = BotAI.tick;
+    BotAI.tick = () => {};
+    try {
+        // A dead companion which waits outside a group is handed to the solo
+        // death path, so the pilot restarts it in town and the goal keeps
+        // waiting for an invite there instead of idling dead forever.
+        assert.deepEqual(Bridge.tick(run), { handled: false });
+        assert.equal(run.activity, 'Ready for party invite', 'the bridge must not park a dead alt');
+
+        // A dead member of the player's party belongs to the party revival
+        // service: the 12 second town restart would cancel the resurrection
+        // and would also reset session.plan.
+        first.partyCompanion = true;
+        first.followPlayerSession = leader;
+        assert.deepEqual(Bridge.tick(run), { handled: true });
+        assert.equal(run.groupMode, 'party');
+        assert.equal(run.activity, 'Following Farmer2');
+    } finally {
+        first.actor.isDead = nativeDead;
+        first.actor.fetchHp = nativeHp;
+        BotAI.tick = nativeTick;
+        first.partyCompanion = false;
+        first.followPlayerSession = null;
+    }
+    // Back alive and ungrouped, the alt resumes the companion stance.
+    assert.deepEqual(Bridge.tick(run), { handled: true });
+    assert.equal(run.groupMode, '');
+    assert.equal(run.activity, 'Ready for party invite');
+    assert.equal(first.aiActive, false, 'leaving the group stops the bot AI');
+}
+
 async function checkGroupedAlts() {
     const first = World.user.sessions.find(session => session.actor.fetchId() === 1);
     const second = World.user.sessions.find(session => session.actor.fetchId() === 2);
@@ -233,7 +274,7 @@ async function checkGroupedAlts() {
     assert.equal(BotManager.findSessionByName('Farmer1'), first);
     assert.equal(BotManager.findSessionById(1), first);
     assert.equal(BotManager.findSessionByName('farmer2'), second);
-    assert.equal(BotManager.findSessionById(404), null);
+    assert.equal(BotManager.findSessionById(404), undefined, 'an unknown id is not found, like the native manager');
 
     const run = Bridge.runOf(1);
     run.trip = { marker: true };
@@ -281,7 +322,7 @@ async function checkGroupedAlts() {
     await Pilot.stop('Pilot', 1);
     assert.equal(World.user.sessions.length, 1, 'only the other alt stayed in the world');
     assert.equal(Bridge.sessionById(1), null);
-    assert.equal(BotManager.findSessionById(1), null);
+    assert.equal(BotManager.findSessionById(1), undefined);
     assert.deepEqual(Party.membersForLeader(leader), []);
     assert.equal(first.partyCompanion, false);
     assert.equal(first.followPlayerSession, null);
@@ -364,6 +405,7 @@ async function main() {
         await checkProfiles();
         await checkProfileRoute(origin);
         await checkRunningAlts();
+        await checkDeadCompanion();
         await checkGroupedAlts();
         await checkSignInClosesAll();
         console.log('Autopilot alt companions, multi-alt accounts, party and clan modes passed');

@@ -116,6 +116,12 @@ function tick(run) {
     const state = groupState(session);
     if (!state) {
         if (run.groupMode) leaveGroup(run, session);
+        // A dead alt which nothing revives belongs to the solo death path: the
+        // pilot restarts it in town instead of holding it here forever. An alt
+        // inside a group (the player's party, a clan party, a siege party) is
+        // owned by that group's revival flow, so it keeps its group handling.
+        const dead = session.actor.isDead() || session.actor.fetchHp() <= 0;
+        if (dead && !session.partyCompanion && !session.followPlayerSession) return { handled: false };
         if (run.goal.kind !== 'companion') return { handled: false };
         holdPosition(run);
         return { handled: true };

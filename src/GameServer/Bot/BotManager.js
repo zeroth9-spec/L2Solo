@@ -118,7 +118,8 @@ const BotManager = {
 
     findSessionById(id) {
         return this.sessions.find((session) => session.actor && session.actor.fetchId() === id)
-            || require('../PlayerAutopilot/Companion/AutopilotCompanionBridge').sessionById(id);
+            || require('../PlayerAutopilot/Companion/AutopilotCompanionBridge').sessionById(id)
+            || undefined;
     },
 
     getBotStatus(sessionOrName) {

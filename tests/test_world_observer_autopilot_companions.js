@@ -75,6 +75,8 @@ function createPage() {
         clearTimeout, setTimeout,
         setInterval(callback) { poll = callback; return 1; },
         WorldObserverShell: { connection() {} },
+        WorldObserverI18n: require('../src/WorldObserver/public/i18n'),
+        observerText: require('../src/WorldObserver/public/i18n').text,
         async fetch(url, init = {}) {
             const method = init.method || 'GET';
             const body = init.body ? JSON.parse(init.body) : undefined;

@@ -102,6 +102,12 @@ git push origin feat/clan-bot-control
 - `index.html` / `app.js` / `uiLanguage.js` / `styles.css`: bot controls, `clanAuxiliaries` mount + `isEditing()` polling guard, `spotName` display.
 - `autopilot.html` / `autopilot.js` / `autopilot.css`: `Party companion` option (locks `lootPolicy = 'keep'`, hides `permissions` incl. `joinParty`/`recruitClan`, takes precedence over `maxLevel`), `otherActive` does NOT disable `Start`, `#profilePanel` mounted outside `<fieldset id="settings">` with `type="button"` save.
 
+### F. Adaptations After the 0.3.3 Merge
+- `AutopilotCompanionBridge.tick(run)`: a dead alt outside every group returns `{ handled: false }`, so the pilot's solo death path restarts it in town instead of parking it forever in `holdPosition`. A dead alt still inside a group (`partyCompanion` + `followPlayerSession`, clan command party, siege party) keeps its group handling — the 12 s solo restart would cancel the party resurrection and reset `session.plan`.
+- `BotManager.findSessionById(id)` normalizes "not found" to `undefined` (upstream convention); the bridge keeps `null` in `sessionById`, so both vocabularies stay explicit.
+- `WorldObserver/public/uiLanguage.js`: the fork `LABELS` groups (`botControl`, `squad`, `combatStance`, `buffMode`, `directive`) read through `observerText(...)` like upstream groups. Missing catalog keys fall back to the English source string, so `messages.js` needs no fork entries.
+- Fork tests that boot `autopilot.js` in a `vm` sandbox must provide `observerText` and `WorldObserverI18n`: 0.3.3 made the page localize its own labels.
+
 ---
 
 ## 4. Mandatory Verification Suite After Any Merge
